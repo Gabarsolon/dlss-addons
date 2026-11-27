@@ -1,13 +1,13 @@
-# NFS 2015 DLAA
+# NFS 2015 DLSS
 
-Real DLAA for Need for Speed (2015, PC), as a ReShade add-on. It replaces the
-game's temporal anti-aliasing compute shader with NVIDIA DLSS at native
-resolution, fed with the game's own colour, depth, motion vectors and camera
-jitter. No optical-flow estimates.
+DLSS for Need for Speed (2015, PC), as a ReShade add-on: DLAA at native
+resolution, or super resolution when the game renders below it. It takes the
+place of the game's temporal anti-aliasing and is fed the game's own colour,
+depth, motion vectors and camera jitter. No optical-flow estimates.
 
-**Status: early.** DLAA runs in game. Jitter handling and the sharpness slider
-are new and not yet verified in game. Tested only with one install, at
-2560x1440 on an RTX 5060 Laptop GPU.
+**Status: early.** Tested on one PC only: 2560x1440, RTX 5060 Laptop GPU, EA app
+version, together with RenoDX HDR for this game. DLAA, upscaling, the garage and
+switching modes in game work there.
 
 ## Requirements
 
@@ -19,23 +19,53 @@ are new and not yet verified in game. Tested only with one install, at
 
 ## Install
 
-1. Copy `nfs16dlaa.addon64` and `nvngx_dlss.dll` next to `NFS16.exe`.
+1. Copy `nfs16dlss.addon64` and `nvngx_dlss.dll` next to `NFS16.exe`.
 2. Start the game and set anti-aliasing to **TAA**.
 
 Remove other tools that hook DLSS or add their own DLAA (OptiScaler,
 DLSS5-Feeder), or they will interfere.
 
+## Super resolution
+
+Pick a **Mode** in the overlay. It applies at once:
+
+| Mode | Render scale |
+|---|---|
+| DLAA | 100% |
+| Quality | 67% |
+| Balanced | 58% |
+| Performance | 50% |
+| Ultra Performance | 33% |
+
+The add-on writes the new scale into the running game's render settings, and to
+`Render.ResolutionScale` in `user.cfg` for the next start (the original file is
+kept as `user.cfg.bak`). The texture mip bias is set when the game creates its
+samplers, so it follows only after a restart. If the game's settings are not
+where the add-on expects them, nothing is written to memory and the overlay asks
+for a restart. Below 1 the game
+renders and runs its post-processing small as before; DLSS writes a display-sized
+copy at the TAA point, the full-resolution post passes are repeated on it, and the
+engine's two-pass upscale is replaced with the result.
+
+## HDR
+
+Works with the [RenoDX](https://github.com/clshortfuse/renodx) add-on for this
+game. When upscaling, the add-on's draws run after other add-ons' so the repeated
+tonemap pass uses RenoDX's shader. With DLSS switched off (F8) below native scale
+the picture is the game's own, where RenoDX cannot upgrade the smaller targets.
+
 ## Controls
 
-ReShade overlay, Add-ons tab, **NFS16 DLAA**:
+ReShade overlay, Add-ons tab, **NFS16 DLSS**:
 
 | Setting | Key | Meaning |
 |---|---|---|
-| DLAA | F8 | Off gives you the game's own TAA, for comparison |
+| DLSS | F8 | Off gives you the game's own TAA, for comparison |
 | Jitter | F9 | Sign of the jitter passed to DLSS. Leave on *Normal* unless it looks worse than another mode |
 | Sharpness | | 0 (off) to 1, RCAS applied to the DLSS output |
+| Shortcuts | | Turns the F8 and F9 keys off if they clash with something else |
 
-Log: `nfs16dlaa.log` in the game folder.
+Log: `nfs16dlss.log` in the game folder.
 
 ## Build
 
@@ -59,8 +89,10 @@ The TAA resolve is a single compute shader, found by a hash of its bytecode:
 | u2 | TAA output | output |
 
 Jitter comes from the jittered and unjittered inverse view-projection matrices in
-the shader's constants. They are read back a few frames late to avoid stalling
-the GPU, and the current value is predicted from the repeating sequence.
+the shader's constants, read from the constant buffer's mapped memory. A delayed
+GPU copy of the same constants checks that read; the overlay shows mismatches.
+
+The garage uses a second resolve with depth of field; both are hooked.
 
 A game update that changes the shader would stop the add-on from finding it.
 `tools\probe` is the capture add-on used to locate the pass.
