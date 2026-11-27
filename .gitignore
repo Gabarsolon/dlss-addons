@@ -1,0 +1,9 @@
+build/
+external/
+*.lib
+*.exp
+*.obj
+*.zip
+# disassembly of game shaders is not ours to publish
+*.asm
+*.cso
