@@ -1,0 +1,1649 @@
+// Watch Dogs (2014) DLAA / DLSS (ReShade add-on, D3D11).
+// At full render scale, replaces the game's Temporal SMAA resolve with DLSS in
+// DLAA mode. Below it (the engine's OutputScalingFactor above 1), DLSS upscales
+// after the post processing, before the HUD, and the HUD is drawn at screen size.
+// The game does not jitter its camera, so scene geometry is rasterised with a
+// sub-pixel viewport offset instead. Motion vectors come from the game's velocity
+// buffer, with camera reprojection where no object velocity was written.
+// Requires the in-game anti-aliasing option set to Temporal SMAA.
+// F8: DLSS on/off. F9: cycle the jitter sign mode. Log: wddlss.log.
+
+#define ImTextureID ImU64
+#include <imgui.h>
+#include <reshade.hpp>
+#include <d3d11_1.h>
+#include <d3dcompiler.h>
+#include <d3d11shader.h>
+#include <nvsdk_ngx.h>
+#include <nvsdk_ngx_helpers.h>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+using namespace reshade::api;
+
+namespace {
+
+constexpr uint32_t kResolveHash = 0x3b0f9412;  // Temporal SMAA resolve
+constexpr uint32_t kResolveNoHistoryHash = 0x679f923e; // the variant used when upscaling
+constexpr uint32_t kCopyBackHash = 0xbb902126; // gamma decode of the history into the colour target
+constexpr uint32_t kSmaaBlendHash = 0x1a091913; // last pass of the spatial SMAA after tonemapping
+constexpr uint32_t kFinalHash = 0xd7160b9a;    // copy of the finished frame to the back buffer
+constexpr uint32_t kUiFlag = 1;                // pseudo hash: shader of the FireUi HUD system
+constexpr uint32_t kProjectsFlag = 2;          // pseudo hash: vertex shader that places world geometry
+constexpr uint32_t kUiMaskFlag = 3;            // pseudo hash: HUD shader that cuts itself by a screen mask
+constexpr UINT kUiConstants = 21;              // registers of the HUD's constant buffer
+
+// Engine render scale: config object found through a global of Disrupt_b64.dll.
+constexpr uintptr_t kConfigGlobal = 0x3b5c8b0, kConfigVtable = 0x2e68f80, kConfigFactor = 0x5c;
+constexpr int kQualities = 5;
+const float kQualityFactors[] = { 1.0f, 1.5f, 1.724f, 2.0f, 3.0f };
+const char *const kQualityNames[] = { "DLAA (100%)", "Quality (67%)", "Balanced (58%)", "Performance (50%)", "Ultra Performance (33%)" };
+
+std::mutex g_shader_mutex; // never held across a D3D call
+std::unordered_map<uint64_t, uint32_t> g_shaders;
+
+std::wstring g_dir;
+FILE *g_log = nullptr;
+
+ID3D11Device *g_device = nullptr;
+NVSDK_NGX_Parameter *g_params = nullptr;
+NVSDK_NGX_Handle *g_feature = nullptr;
+ID3DDeviceContextState *g_clean_state = nullptr;
+ID3D11ComputeShader *g_inputs_shader = nullptr, *g_sharpen_shader = nullptr, *g_convert_shader = nullptr;
+ID3D11Buffer *g_sharpen_constants = nullptr;
+
+struct Texture
+{
+	ID3D11Texture2D *resource = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	ID3D11UnorderedAccessView *uav = nullptr;
+};
+Texture g_motion, g_depth, g_output, g_final;
+Texture g_low_color, g_high_color; // upscaling: DLSS input and sharpened output, 8 bit
+Texture g_clean;                   // the HDR frame without invalid values
+ID3D11ComputeShader *g_mask_shader = nullptr;
+ID3D11Buffer *g_mask_scratch = nullptr, *g_mask_constants = nullptr, *g_mask_scale = nullptr;
+ID3D11UnorderedAccessView *g_mask_uav = nullptr;
+ID3D11Buffer *g_restore_constants = nullptr;
+bool g_restore_constants_pending = false;
+ID3D11ComputeShader *g_clean_shader = nullptr;
+ID3D11Texture2D *g_edge_column = nullptr, *g_edge_row = nullptr;
+UINT g_width = 0, g_height = 0;         // render size
+UINT g_out_width = 0, g_out_height = 0; // DLSS output size
+UINT g_screen_width = 0, g_screen_height = 0;
+
+bool g_upscaling = false;        // the engine renders below the screen size
+bool g_composed = false;         // this frame has been upscaled
+uint64_t g_inputs_frame = ~0ull; // frame whose motion and depth are ready
+
+// Full size target the HUD is redirected into after upscaling.
+ID3D11Texture2D *g_ui = nullptr, *g_ui_depth = nullptr;
+ID3D11RenderTargetView *g_ui_rtv[2] = {}; // unorm, srgb
+ID3D11ShaderResourceView *g_ui_srv[2] = {};
+ID3D11DepthStencilView *g_ui_dsv = nullptr;
+ID3D11Resource *g_ui_source = nullptr; // the game's low resolution target, compared by address
+D3D11_VIEWPORT g_ui_viewport = {};     // last viewport and scissor already scaled
+D3D11_RECT g_ui_scissor = {};
+bool g_failed = false;
+
+bool g_enabled = true;
+int g_jitter_mode = 0;
+float g_sharpness = 0.0f;
+float g_jitter_strength = 1.0f;
+float g_mip_offset = -0.5f; // added to log2(render / screen)
+
+// The engine's shaders turn depth back into positions with unjittered matrices.
+// While the geometry is jittered they get a copy of the depth with the jitter
+// removed, or slanted surfaces shadow themselves.
+bool g_fix_depth = true;
+bool g_depth_dirty = true;
+Texture g_depth_copy;
+ID3D11ComputeShader *g_depth_shader = nullptr;
+std::unordered_map<uint64_t, uint32_t> g_depth_slots; // shader -> texture slots named after depth
+struct Swapped { bool compute; UINT slot; ID3D11ShaderResourceView *original; };
+std::vector<Swapped> g_swapped;
+constexpr int kJitterModes = 5;
+const char *const kJitterModeNames[kJitterModes] = { "Normal", "Flip X", "Flip Y", "Flip X and Y", "Off" };
+
+ID3D11Resource *g_scene_depth = nullptr; // compared by address only
+ID3D11ComputeShader *g_stretch_shader = nullptr; // for frames without a 3D scene
+ID3D11SamplerState *g_linear = nullptr;
+
+// Copies of the game's samplers with a negative mip bias, used while it renders
+// the scene below screen size so textures keep their full resolution detail.
+std::unordered_map<ID3D11SamplerState *, ID3D11SamplerState *> g_biased, g_originals;
+float g_bias = 0.0f;
+bool g_bias_bound = false;
+ID3D11ShaderResourceView *g_restore_srv = nullptr;
+float g_jitter_x = 0.0f, g_jitter_y = 0.0f; // viewport offset of the current frame, pixels
+uint32_t g_phase = 0;
+uint64_t g_frame = 0, g_last_resolve_frame = 0, g_last_eval_frame = 0;
+bool g_resolved = false;  // this frame's resolve has run
+bool g_skip_copy = false; // DLSS wrote the colour target, drop the game's copy back
+bool g_reset = true;
+uint32_t g_jittered_draws = 0, g_last_jittered_draws = 0;
+
+void log_line(const char *format, ...)
+{
+	if (g_log == nullptr)
+		return;
+	va_list args;
+	va_start(args, format);
+	vfprintf(g_log, format, args);
+	va_end(args);
+	fputc('\n', g_log);
+	fflush(g_log);
+}
+
+template <typename T> void release(T *&object)
+{
+	if (object != nullptr)
+		object->Release();
+	object = nullptr;
+}
+
+void release(Texture &texture)
+{
+	release(texture.uav);
+	release(texture.srv);
+	release(texture.resource);
+}
+
+void release_ui()
+{
+	for (int i = 0; i < 2; ++i)
+	{
+		release(g_ui_rtv[i]);
+		release(g_ui_srv[i]);
+	}
+	release(g_ui_dsv);
+	release(g_ui_depth);
+	release(g_ui);
+}
+
+// Camera maths copied from the game's resolve shader. Velocity there is
+// current UV minus previous UV; DLSS wants previous minus current, in pixels.
+const char kInputsSource[] = R"(
+cbuffer Viewport : register(b0) { float4 V[34]; };
+cbuffer Antialias : register(b1) { float4 Params0; float4 Params1; };
+Texture2D<float> Depth : register(t0);
+Texture2D<float2> Velocity : register(t2);
+RWTexture2D<float2> Motion : register(u0);
+RWTexture2D<float> DepthOut : register(u1);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	uint2 size;
+	Motion.GetDimensions(size.x, size.y);
+	if (any(id.xy >= size))
+		return;
+
+	// The last column and row may be unrendered, see fill_edges.
+	const int3 source = int3(min(id.xy, size - 2), 0);
+	const float depth = Depth.Load(source);
+	DepthOut[id.xy] = depth;
+
+	float2 velocity = Velocity.Load(source);
+	if (velocity.x > 1.0)
+		velocity.x -= 2.0;
+	if (velocity.y == -1.0)
+	{
+		const float2 uv = (id.xy + 0.5) / size;
+		const float distance = Params1.y / (depth - Params1.x);
+		const float4 view = float4((uv * Params0.xy + Params0.zw) * distance, -distance, 1.0);
+		const float4 world = float4(dot(view, V[27]), dot(view, V[28]), dot(view, V[29]), 1.0);
+		const float3 clip = float3(dot(world, V[30]), dot(world, V[31]), dot(world, V[33]));
+		velocity = uv - (clip.xy / clip.z * float2(0.5, -0.5) + 0.5);
+	}
+	Motion[id.xy] = -velocity * float2(size);
+}
+)";
+
+// AMD's RCAS filter on the DLSS output, in a reversibly tonemapped space because
+// the image is HDR. With sharpness 0 it only copies and sets alpha to 1.
+const char kSharpenSource[] = R"(
+cbuffer Constants : register(b0) { float Sharpness; float3 Padding; };
+Texture2D<float4> Source : register(t0);
+RWTexture2D<float4> Target : register(u0);
+
+float3 Load(int2 p, int2 size)
+{
+	float3 c = max(Source.Load(int3(clamp(p, int2(0, 0), size - 1), 0)).rgb, 0.0);
+	return c / (1.0 + max(c.r, max(c.g, c.b)));
+}
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	int2 size;
+	Source.GetDimensions(size.x, size.y);
+	int2 p = int2(id.xy);
+	if (any(p >= size))
+		return;
+	if (Sharpness <= 0.0)
+	{
+		Target[p] = float4(max(Source.Load(int3(p, 0)).rgb, 0.0), 1.0);
+		return;
+	}
+	float3 e = Load(p, size);
+	float3 b = Load(p + int2(0, -1), size);
+	float3 d = Load(p + int2(-1, 0), size);
+	float3 f = Load(p + int2(1, 0), size);
+	float3 h = Load(p + int2(0, 1), size);
+	float3 lo = min(b, min(d, min(f, h)));
+	float3 hi = max(b, max(d, max(f, h)));
+	float3 hitLo = min(lo, e) / max(4.0 * hi, 1e-5);
+	float3 hitHi = (1.0 - max(hi, e)) / min(4.0 * lo - 4.0, -1e-5);
+	float3 limit = max(-hitLo, hitHi);
+	float lobe = max(-0.1875, min(max(limit.r, max(limit.g, limit.b)), 0.0)) * Sharpness;
+	float3 c = saturate((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0));
+	Target[p] = float4(c / max(1.0 - max(c.r, max(c.g, c.b)), 1e-4), 1.0);
+}
+)";
+
+// The game's tonemapped frame into a texture DLSS accepts. The last column and
+// row may be unrendered, see fill_edges.
+const char kConvertSource[] = R"(
+Texture2D<float4> Source : register(t0);
+RWTexture2D<unorm float4> Target : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	uint2 size;
+	Target.GetDimensions(size.x, size.y);
+	if (any(id.xy >= size))
+		return;
+	Target[id.xy] = float4(Source.Load(int3(min(id.xy, size - 2), 0)).rgb, 1.0);
+}
+)";
+
+const char kStretchSource[] = R"(
+Texture2D<float4> Source : register(t0);
+SamplerState Linear : register(s0);
+RWTexture2D<unorm float4> Target : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	uint2 size;
+	Target.GetDimensions(size.x, size.y);
+	if (any(id.xy >= size))
+		return;
+	Target[id.xy] = Source.SampleLevel(Linear, (id.xy + 0.5) / size, 0);
+}
+)";
+
+// The game's resolve also removed negative and NaN colours. Without it they reach
+// DLSS and the bloom chain, which spreads one bad pixel into dark rectangles.
+// max and min return the other operand for NaN.
+const char kCleanSource[] = R"(
+Texture2D<float4> Source : register(t0);
+RWTexture2D<float4> Target : register(u0);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	uint2 size;
+	Target.GetDimensions(size.x, size.y);
+	if (any(id.xy >= size))
+		return;
+	Target[id.xy] = float4(min(max(Source.Load(int3(id.xy, 0)).rgb, 0.0), 65000.0), 1.0);
+}
+)";
+
+// Some HUD shaders discard pixels covered in a mask of the 3D frame, looked up as
+// (SV_Position - (viewport - mask) / 2) / mask size. SV_Position is now in screen
+// pixels while the constants are in render pixels, so the constants are rescaled.
+const char kMaskSource[] = R"(
+cbuffer Viewport : register(b0) { float4 V[39]; };
+cbuffer FireUi : register(b1) { float4 U[21]; };
+cbuffer Scale : register(b2) { float4 ScreenOverRender; };
+RWBuffer<float4> Target : register(u0);
+
+[numthreads(21, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	float4 value = U[id.x];
+	if (id.x == 3)
+	{
+		const float2 s = ScreenOverRender.xy;
+		value = float4(V[35].xy - s * (V[35].xy - value.xy), value.zw / s);
+	}
+	Target[id.x] = value;
+}
+)";
+
+// Image content is shifted by +Jitter, so the surface seen along this pixel's
+// unjittered ray is stored at pixel + Jitter. Device depth is linear across a
+// plane; the smaller of the two differences keeps edges out of the slope.
+const char kDepthSource[] = R"(
+cbuffer Constants : register(b0) { float2 Jitter; float2 Padding; };
+Texture2D<float> Depth : register(t0);
+RWTexture2D<float> Target : register(u0);
+
+float Load(int2 p, int2 size) { return Depth.Load(int3(clamp(p, int2(0, 0), size - 1), 0)); }
+float Smaller(float a, float b) { return abs(a) < abs(b) ? a : b; }
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	int2 size;
+	Target.GetDimensions(size.x, size.y);
+	int2 p = int2(id.xy);
+	if (any(p >= size))
+		return;
+	const float d = Load(p, size);
+	const float x = Smaller(Load(p + int2(1, 0), size) - d, d - Load(p - int2(1, 0), size));
+	const float y = Smaller(Load(p + int2(0, 1), size) - d, d - Load(p - int2(0, 1), size));
+	Target[p] = d >= 1.0 ? d : saturate(d + Jitter.x * x + Jitter.y * y);
+}
+)";
+
+bool create_shader(const char *source, size_t size, ID3D11ComputeShader **shader)
+{
+	ID3DBlob *code = nullptr, *errors = nullptr;
+	HRESULT hr = D3DCompile(source, size, nullptr, nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+	if (SUCCEEDED(hr))
+		hr = g_device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader);
+	if (errors != nullptr)
+		log_line("shader compile: %s", static_cast<const char *>(errors->GetBufferPointer()));
+	release(code);
+	release(errors);
+	if (FAILED(hr))
+		log_line("shader setup failed 0x%08lx", hr);
+	return SUCCEEDED(hr);
+}
+
+bool create_texture(Texture &texture, DXGI_FORMAT format, UINT width, UINT height)
+{
+	release(texture);
+	D3D11_TEXTURE2D_DESC desc = {};
+	desc.Width = width;
+	desc.Height = height;
+	desc.MipLevels = desc.ArraySize = 1;
+	desc.Format = format;
+	desc.SampleDesc.Count = 1;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	return SUCCEEDED(g_device->CreateTexture2D(&desc, nullptr, &texture.resource)) &&
+		SUCCEEDED(g_device->CreateShaderResourceView(texture.resource, nullptr, &texture.srv)) &&
+		SUCCEEDED(g_device->CreateUnorderedAccessView(texture.resource, nullptr, &texture.uav));
+}
+
+bool create_mask_buffers()
+{
+	D3D11_BUFFER_DESC desc = {};
+	desc.ByteWidth = kUiConstants * 16;
+	desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC view = {};
+	view.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	view.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+	view.Buffer.NumElements = kUiConstants;
+	if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_mask_scratch)) ||
+		FAILED(g_device->CreateUnorderedAccessView(g_mask_scratch, &view, &g_mask_uav)))
+		return false;
+	desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_mask_constants)))
+		return false;
+	desc.ByteWidth = 16;
+	return SUCCEEDED(g_device->CreateBuffer(&desc, nullptr, &g_mask_scale));
+}
+
+bool init()
+{
+	if (g_params != nullptr)
+		return true;
+
+	const wchar_t *paths[] = { g_dir.c_str() };
+	NVSDK_NGX_FeatureCommonInfo info = {};
+	info.PathListInfo.Path = paths;
+	info.PathListInfo.Length = 1;
+
+	NVSDK_NGX_Result result = NVSDK_NGX_D3D11_Init_with_ProjectID(
+		"3f8a6c21-5d4e-4b97-a0c3-91e7b2d4f658", NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0",
+		g_dir.c_str(), g_device, &info);
+	if (NVSDK_NGX_SUCCEED(result))
+		result = NVSDK_NGX_D3D11_GetCapabilityParameters(&g_params);
+
+	int available = 0;
+	if (g_params != nullptr)
+		g_params->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+	log_line("NGX init result=0x%08x dlss_available=%d", result, available);
+
+	ID3D11Device1 *device1 = nullptr;
+	if (SUCCEEDED(g_device->QueryInterface(&device1)))
+	{
+		const D3D_FEATURE_LEVEL level = g_device->GetFeatureLevel();
+		device1->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &g_clean_state);
+		device1->Release();
+	}
+
+	D3D11_SAMPLER_DESC linear = {};
+	linear.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	linear.AddressU = linear.AddressV = linear.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	linear.ComparisonFunc = D3D11_COMPARISON_NEVER;
+
+	D3D11_BUFFER_DESC buffer = {};
+	buffer.ByteWidth = 16;
+	buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+
+	return g_params != nullptr && available && g_clean_state != nullptr &&
+		SUCCEEDED(g_device->CreateBuffer(&buffer, nullptr, &g_sharpen_constants)) &&
+		create_shader(kInputsSource, sizeof(kInputsSource) - 1, &g_inputs_shader) &&
+		create_shader(kConvertSource, sizeof(kConvertSource) - 1, &g_convert_shader) &&
+		create_shader(kCleanSource, sizeof(kCleanSource) - 1, &g_clean_shader) &&
+		create_shader(kDepthSource, sizeof(kDepthSource) - 1, &g_depth_shader) &&
+		create_shader(kMaskSource, sizeof(kMaskSource) - 1, &g_mask_shader) && create_mask_buffers() &&
+		create_shader(kStretchSource, sizeof(kStretchSource) - 1, &g_stretch_shader) &&
+		SUCCEEDED(g_device->CreateSamplerState(&linear, &g_linear)) &&
+		create_shader(kSharpenSource, sizeof(kSharpenSource) - 1, &g_sharpen_shader);
+}
+
+bool create_strip(ID3D11Texture2D *&strip, D3D11_TEXTURE2D_DESC desc, UINT width, UINT height)
+{
+	release(strip);
+	desc.Width = width;
+	desc.Height = height;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	desc.MiscFlags = 0;
+	return SUCCEEDED(g_device->CreateTexture2D(&desc, nullptr, &strip));
+}
+
+// A negative viewport offset leaves the last column or row unrendered (the GPU
+// cuts the viewport to whole pixels), so repeat the neighbouring one there.
+// A texture cannot be copied onto itself, hence the strips.
+void fill_edges(ID3D11DeviceContext *context, ID3D11Resource *color)
+{
+	if (g_jitter_x < 0.0f)
+	{
+		const D3D11_BOX box = { g_width - 2, 0, 0, g_width - 1, g_height, 1 };
+		context->CopySubresourceRegion(g_edge_column, 0, 0, 0, 0, color, 0, &box);
+		context->CopySubresourceRegion(color, 0, g_width - 1, 0, 0, g_edge_column, 0, nullptr);
+	}
+	if (g_jitter_y < 0.0f)
+	{
+		const D3D11_BOX box = { 0, g_height - 2, 0, g_width, g_height - 1, 1 };
+		context->CopySubresourceRegion(g_edge_row, 0, 0, 0, 0, color, 0, &box);
+		context->CopySubresourceRegion(color, 0, 0, g_height - 1, 0, g_edge_row, 0, nullptr);
+	}
+}
+
+bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT out_width, UINT out_height)
+{
+	if (g_feature != nullptr)
+		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
+	g_feature = nullptr;
+
+	// DLAA works on the linear HDR frame, upscaling on the tonemapped one.
+	const bool dlaa = width == out_width && height == out_height;
+	const float ratio = static_cast<float>(out_width) / width;
+
+	NVSDK_NGX_DLSS_Create_Params create = {};
+	create.Feature.InWidth = width;
+	create.Feature.InHeight = height;
+	create.Feature.InTargetWidth = out_width;
+	create.Feature.InTargetHeight = out_height;
+	create.Feature.InPerfQualityValue = dlaa ? NVSDK_NGX_PerfQuality_Value_DLAA :
+		ratio < 1.6f ? NVSDK_NGX_PerfQuality_Value_MaxQuality :
+		ratio < 1.85f ? NVSDK_NGX_PerfQuality_Value_Balanced :
+		ratio < 2.5f ? NVSDK_NGX_PerfQuality_Value_MaxPerf : NVSDK_NGX_PerfQuality_Value_UltraPerformance;
+	create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
+	if (dlaa)
+		create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+
+	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_params, &create);
+	log_line("DLSS create %ux%u -> %ux%u result=0x%08x", width, height, out_width, out_height, result);
+	g_width = width;
+	g_height = height;
+	g_out_width = out_width;
+	g_out_height = out_height;
+	g_reset = true;
+	release_ui();
+
+	return NVSDK_NGX_SUCCEED(result) &&
+		create_texture(g_motion, DXGI_FORMAT_R16G16_FLOAT, width, height) &&
+		create_texture(g_depth, DXGI_FORMAT_R32_FLOAT, width, height) &&
+		create_texture(g_depth_copy, DXGI_FORMAT_R32_FLOAT, width, height) &&
+		create_texture(g_clean, DXGI_FORMAT_R16G16B16A16_FLOAT, width, height) &&
+		create_texture(g_output, DXGI_FORMAT_R16G16B16A16_FLOAT, out_width, out_height) &&
+		create_texture(g_final, DXGI_FORMAT_R16G16B16A16_FLOAT, out_width, out_height) &&
+		(dlaa || (create_texture(g_low_color, DXGI_FORMAT_R8G8B8A8_UNORM, width, height) &&
+			create_texture(g_high_color, DXGI_FORMAT_R8G8B8A8_UNORM, out_width, out_height)));
+}
+
+bool prepare(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &desc, UINT out_width, UINT out_height)
+{
+	if (g_feature != nullptr && desc.Width == g_width && desc.Height == g_height &&
+		out_width == g_out_width && out_height == g_out_height)
+		return true;
+	if (!create_feature(context, desc.Width, desc.Height, out_width, out_height))
+		return false;
+	if (desc.Width != out_width)
+		return true;
+	return create_strip(g_edge_column, desc, 1, desc.Height) && create_strip(g_edge_row, desc, desc.Width, 1);
+}
+
+bool evaluate(ID3D11DeviceContext *context, ID3D11Resource *color)
+{
+	NVSDK_NGX_D3D11_DLSS_Eval_Params eval = {};
+	eval.Feature.pInColor = color;
+	eval.Feature.pInOutput = g_output.resource;
+	eval.pInDepth = g_depth.resource;
+	eval.pInMotionVectors = g_motion.resource;
+	eval.InRenderSubrectDimensions.Width = g_width;
+	eval.InRenderSubrectDimensions.Height = g_height;
+	eval.InMVScaleX = eval.InMVScaleY = 1.0f;
+	eval.InJitterOffsetX = g_jitter_x;
+	eval.InJitterOffsetY = g_jitter_y;
+	eval.InReset = g_reset || g_frame > g_last_eval_frame + 1;
+
+	const NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(context, g_feature, g_params, &eval);
+	const bool done = NVSDK_NGX_SUCCEED(result);
+
+	static int logged = 0;
+	static uint32_t evaluations = 0;
+	if (++evaluations % 600 == 0 || logged < 10 || (!done && logged < 20))
+	{
+		++logged;
+		log_line("evaluate result=0x%08x %ux%u -> %ux%u jitter=(%.3f, %.3f) reset=%d jittered_draws=%u",
+			result, g_width, g_height, g_out_width, g_out_height, eval.InJitterOffsetX, eval.InJitterOffsetY, eval.InReset, g_jittered_draws);
+	}
+	if (done)
+	{
+		g_reset = false;
+		g_last_eval_frame = g_frame;
+	}
+	return done;
+}
+
+// Sharpens (or only copies) the DLSS output into the given view.
+void finish(ID3D11DeviceContext *context, ID3D11UnorderedAccessView *target)
+{
+	const float values[4] = { g_sharpness, 0, 0, 0 };
+	context->ClearState();
+	context->UpdateSubresource(g_sharpen_constants, 0, nullptr, values, 0, 0);
+	context->CSSetShader(g_sharpen_shader, nullptr, 0);
+	context->CSSetConstantBuffers(0, 1, &g_sharpen_constants);
+	context->CSSetShaderResources(0, 1, &g_output.srv);
+	context->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
+	context->Dispatch((g_out_width + 7) / 8, (g_out_height + 7) / 8, 1);
+	context->ClearState();
+}
+
+// At the game's temporal resolve: motion vectors and depth are built here. Returns
+// true when the game's draw must be skipped. In DLAA mode DLSS runs right away.
+bool at_resolve(ID3D11DeviceContext1 *context)
+{
+	ID3D11ShaderResourceView *srvs[3] = {}; // depth, colour, velocity
+	ID3D11Buffer *constants[2] = {};
+	context->PSGetShaderResources(0, 3, srvs);
+	context->PSGetConstantBuffers(0, 2, constants);
+
+	ID3D11Resource *depth = nullptr, *color = nullptr;
+	if (srvs[0] != nullptr) srvs[0]->GetResource(&depth);
+	if (srvs[1] != nullptr) srvs[1]->GetResource(&color);
+
+	bool done = false;
+	if (depth != nullptr && color != nullptr && srvs[2] != nullptr && constants[0] != nullptr && constants[1] != nullptr)
+	{
+		g_scene_depth = depth;
+		D3D11_TEXTURE2D_DESC desc;
+		static_cast<ID3D11Texture2D *>(color)->GetDesc(&desc);
+		g_upscaling = g_screen_width > desc.Width + 8;
+
+		if (g_enabled && !g_failed && !init())
+			g_failed = true;
+
+		if (g_enabled && !g_failed)
+		{
+			ID3DDeviceContextState *previous = nullptr;
+			context->SwapDeviceContextState(g_clean_state, &previous);
+			context->ClearState();
+
+			g_failed = !prepare(context, desc, g_upscaling ? g_screen_width : desc.Width,
+				g_upscaling ? g_screen_height : desc.Height);
+
+			if (!g_failed)
+			{
+				ID3D11UnorderedAccessView *uavs[2] = { g_motion.uav, g_depth.uav };
+				context->ClearState();
+				context->CSSetShader(g_inputs_shader, nullptr, 0);
+				context->CSSetConstantBuffers(0, 2, constants);
+				context->CSSetShaderResources(0, 3, srvs);
+				context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+				context->Dispatch((g_width + 7) / 8, (g_height + 7) / 8, 1);
+				context->ClearState();
+				g_inputs_frame = g_frame;
+
+				context->CSSetShader(g_clean_shader, nullptr, 0);
+				context->CSSetShaderResources(0, 1, &srvs[1]);
+				context->CSSetUnorderedAccessViews(0, 1, &g_clean.uav, nullptr);
+				context->Dispatch((g_width + 7) / 8, (g_height + 7) / 8, 1);
+				context->ClearState();
+				context->CopyResource(color, g_clean.resource);
+
+				if (g_upscaling)
+					done = true; // the frame stays unresolved, DLSS follows after the post processing
+				else
+				{
+					fill_edges(context, color);
+					done = evaluate(context, color);
+					if (done)
+					{
+						finish(context, g_final.uav);
+						context->CopyResource(color, g_final.resource);
+					}
+				}
+			}
+
+			context->ClearState();
+			context->SwapDeviceContextState(previous, nullptr);
+			release(previous);
+		}
+	}
+
+	release(depth);
+	release(color);
+	for (auto *&view : srvs) release(view);
+	for (auto *&buffer : constants) release(buffer);
+	return done;
+}
+
+bool create_ui()
+{
+	if (g_ui != nullptr)
+		return true;
+	D3D11_TEXTURE2D_DESC desc = {};
+	desc.Width = g_out_width;
+	desc.Height = g_out_height;
+	desc.MipLevels = desc.ArraySize = 1;
+	desc.Format = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+	desc.SampleDesc.Count = 1;
+	desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_ui)))
+		return false;
+	const DXGI_FORMAT formats[2] = { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB };
+	for (int i = 0; i < 2; ++i)
+	{
+		D3D11_RENDER_TARGET_VIEW_DESC rtv = {};
+		rtv.Format = formats[i];
+		rtv.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv = {};
+		srv.Format = formats[i];
+		srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srv.Texture2D.MipLevels = 1;
+		if (FAILED(g_device->CreateRenderTargetView(g_ui, &rtv, &g_ui_rtv[i])) ||
+			FAILED(g_device->CreateShaderResourceView(g_ui, &srv, &g_ui_srv[i])))
+			return false;
+	}
+	desc.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+	return SUCCEEDED(g_device->CreateTexture2D(&desc, nullptr, &g_ui_depth)) &&
+		SUCCEEDED(g_device->CreateDepthStencilView(g_ui_depth, nullptr, &g_ui_dsv));
+}
+
+bool is_srgb(DXGI_FORMAT format)
+{
+	return format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+}
+
+// A low resolution tonemapped frame of the game: 8 bit, render sized, typeless.
+bool is_frame(ID3D11Resource *resource)
+{
+	D3D11_RESOURCE_DIMENSION dimension;
+	resource->GetType(&dimension);
+	if (dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+		return false;
+	D3D11_TEXTURE2D_DESC desc;
+	static_cast<ID3D11Texture2D *>(resource)->GetDesc(&desc);
+	return desc.Width == g_width && desc.Height == g_height && desc.SampleDesc.Count == 1 &&
+		(desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS || desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS);
+}
+
+// DLSS from the game's finished low resolution frame into the full size target.
+void compose(ID3D11DeviceContext *context, ID3D11Resource *source)
+{
+	ID3D11DeviceContext1 *context1 = nullptr;
+	if (FAILED(context->QueryInterface(&context1)))
+		return;
+
+	D3D11_TEXTURE2D_DESC desc;
+	static_cast<ID3D11Texture2D *>(source)->GetDesc(&desc);
+
+	ID3DDeviceContextState *previous = nullptr;
+	context1->SwapDeviceContextState(g_clean_state, &previous);
+	context1->ClearState();
+
+	D3D11_SHADER_RESOURCE_VIEW_DESC view = {};
+	view.Format = desc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+	view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	view.Texture2D.MipLevels = 1;
+
+	ID3D11ShaderResourceView *srv = nullptr;
+	if (create_ui() && SUCCEEDED(g_device->CreateShaderResourceView(source, &view, &srv)))
+	{
+		context1->CSSetShader(g_convert_shader, nullptr, 0);
+		context1->CSSetShaderResources(0, 1, &srv);
+		context1->CSSetUnorderedAccessViews(0, 1, &g_low_color.uav, nullptr);
+		context1->Dispatch((g_width + 7) / 8, (g_height + 7) / 8, 1);
+		context1->ClearState();
+
+		const bool dlss = g_inputs_frame == g_frame;
+		if (!dlss)
+		{
+			// A menu: only the HUD has to be at screen size.
+			context1->CSSetShader(g_stretch_shader, nullptr, 0);
+			context1->CSSetSamplers(0, 1, &g_linear);
+			context1->CSSetShaderResources(0, 1, &g_low_color.srv);
+			context1->CSSetUnorderedAccessViews(0, 1, &g_high_color.uav, nullptr);
+			context1->Dispatch((g_out_width + 7) / 8, (g_out_height + 7) / 8, 1);
+			context1->ClearState();
+		}
+		if (!dlss || evaluate(context1, g_low_color.resource))
+		{
+			if (dlss)
+				finish(context1, g_high_color.uav);
+			context1->CopyResource(g_ui, g_high_color.resource);
+			context1->ClearDepthStencilView(g_ui_dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+			g_ui_source = source;
+			g_composed = true;
+			g_ui_viewport = {};
+			g_ui_scissor = {};
+		}
+	}
+	release(srv);
+
+	context1->ClearState();
+	context1->SwapDeviceContextState(previous, nullptr);
+	release(previous);
+	context1->Release();
+}
+
+// After upscaling, draws aimed at the low resolution frame go to the full size one.
+void redirect_ui(ID3D11DeviceContext *context)
+{
+	ID3D11RenderTargetView *rtv = nullptr;
+	ID3D11DepthStencilView *dsv = nullptr;
+	context->OMGetRenderTargets(1, &rtv, &dsv);
+	ID3D11Resource *resource = nullptr;
+	if (rtv != nullptr)
+		rtv->GetResource(&resource);
+
+	bool ours = resource != nullptr && resource == g_ui;
+	if (resource != nullptr && resource == g_ui_source)
+	{
+		D3D11_RENDER_TARGET_VIEW_DESC desc;
+		rtv->GetDesc(&desc);
+		context->OMSetRenderTargets(1, &g_ui_rtv[is_srgb(desc.Format)], dsv != nullptr ? g_ui_dsv : nullptr);
+		ours = true;
+	}
+
+	if (ours)
+	{
+		const float sx = static_cast<float>(g_out_width) / g_width, sy = static_cast<float>(g_out_height) / g_height;
+		D3D11_VIEWPORT viewport = {};
+		UINT count = 1;
+		context->RSGetViewports(&count, &viewport);
+		if (count == 1 && std::memcmp(&viewport, &g_ui_viewport, sizeof(viewport)) != 0)
+		{
+			viewport.TopLeftX *= sx;
+			viewport.TopLeftY *= sy;
+			viewport.Width *= sx;
+			viewport.Height *= sy;
+			context->RSSetViewports(1, &viewport);
+			g_ui_viewport = viewport;
+		}
+		D3D11_RECT rect = {};
+		count = 1;
+		context->RSGetScissorRects(&count, &rect);
+		if (count == 1 && std::memcmp(&rect, &g_ui_scissor, sizeof(rect)) != 0)
+		{
+			rect.left = static_cast<LONG>(rect.left * sx);
+			rect.top = static_cast<LONG>(rect.top * sy);
+			rect.right = static_cast<LONG>(std::ceil(rect.right * sx));
+			rect.bottom = static_cast<LONG>(std::ceil(rect.bottom * sy));
+			context->RSSetScissorRects(1, &rect);
+			g_ui_scissor = rect;
+		}
+	}
+
+	release(resource);
+	release(rtv);
+	release(dsv);
+}
+
+// Rescales the mask lookup constants for one redirected HUD draw.
+void fix_ui_mask(ID3D11DeviceContext *context)
+{
+	ID3D11DeviceContext1 *context1 = nullptr;
+	if (FAILED(context->QueryInterface(&context1)))
+		return;
+	ID3D11Buffer *constants[2] = {};
+	context->PSGetConstantBuffers(0, 2, constants);
+	if (constants[0] != nullptr && constants[1] != nullptr && constants[1] != g_mask_constants)
+	{
+		ID3DDeviceContextState *previous = nullptr;
+		context1->SwapDeviceContextState(g_clean_state, &previous);
+		context1->ClearState();
+		const float scale[4] = { static_cast<float>(g_out_width) / g_width, static_cast<float>(g_out_height) / g_height };
+		context1->UpdateSubresource(g_mask_scale, 0, nullptr, scale, 0, 0);
+		ID3D11Buffer *inputs[3] = { constants[0], constants[1], g_mask_scale };
+		context1->CSSetShader(g_mask_shader, nullptr, 0);
+		context1->CSSetConstantBuffers(0, 3, inputs);
+		context1->CSSetUnorderedAccessViews(0, 1, &g_mask_uav, nullptr);
+		context1->Dispatch(1, 1, 1);
+		context1->ClearState();
+		context1->CopyResource(g_mask_constants, g_mask_scratch);
+		context1->SwapDeviceContextState(previous, nullptr);
+		release(previous);
+
+		context->PSSetConstantBuffers(1, 1, &g_mask_constants);
+		release(g_restore_constants);
+		g_restore_constants = constants[1]; // keeps the reference
+		constants[1] = nullptr;
+		g_restore_constants_pending = true;
+	}
+	release(constants[0]);
+	release(constants[1]);
+	context1->Release();
+}
+
+ID3D11Resource *bound_target(ID3D11DeviceContext *context)
+{
+	ID3D11RenderTargetView *rtv = nullptr;
+	context->OMGetRenderTargets(1, &rtv, nullptr);
+	ID3D11Resource *resource = nullptr;
+	if (rtv != nullptr)
+		rtv->GetResource(&resource);
+	release(rtv);
+	return resource;
+}
+
+// The spatial SMAA would blur DLSS's input or output: pass its input through.
+bool skip_smaa(ID3D11DeviceContext *context)
+{
+	ID3D11ShaderResourceView *srv = nullptr;
+	context->PSGetShaderResources(1, 1, &srv);
+	ID3D11Resource *source = nullptr, *target = bound_target(context);
+	if (srv != nullptr)
+		srv->GetResource(&source);
+
+	bool done = false;
+	if (source != nullptr && target != nullptr && source != target)
+	{
+		D3D11_TEXTURE2D_DESC a, b;
+		static_cast<ID3D11Texture2D *>(source)->GetDesc(&a);
+		static_cast<ID3D11Texture2D *>(target)->GetDesc(&b);
+		if (a.Width == b.Width && a.Height == b.Height && a.Format == b.Format && a.SampleDesc.Count == b.SampleDesc.Count)
+		{
+			context->CopyResource(target, source);
+			done = true;
+		}
+	}
+	release(source);
+	release(target);
+	release(srv);
+	return done;
+}
+
+// The game's last pass: show the full size frame instead of the low one.
+void at_final(ID3D11DeviceContext *context)
+{
+	ID3D11ShaderResourceView *srv = nullptr;
+	context->PSGetShaderResources(0, 1, &srv);
+	if (srv == nullptr)
+		return;
+	ID3D11Resource *source = nullptr;
+	srv->GetResource(&source);
+	if (source != nullptr && is_frame(source))
+	{
+		if (!g_composed)
+			compose(context, source); // no HUD this frame
+		if (g_composed && source == g_ui_source)
+		{
+			D3D11_SHADER_RESOURCE_VIEW_DESC desc;
+			srv->GetDesc(&desc);
+			context->PSSetShaderResources(0, 1, &g_ui_srv[is_srgb(desc.Format)]);
+			release(g_restore_srv);
+			g_restore_srv = srv; // keeps the reference, put back before the next draw
+			srv = nullptr;
+		}
+	}
+	release(source);
+	release(srv);
+}
+
+// The engine's OutputScalingFactor, or null when this is not the expected build.
+float *render_factor()
+{
+	uint8_t *base = reinterpret_cast<uint8_t *>(GetModuleHandleW(L"Disrupt_b64.dll"));
+	if (base == nullptr)
+		return nullptr;
+	// ReadProcessMemory on ourselves fails instead of faulting on a bad pointer.
+	const auto read = [](const void *address, void *value, size_t size) {
+		SIZE_T got = 0;
+		return ReadProcessMemory(GetCurrentProcess(), address, value, size, &got) && got == size;
+	};
+	uint8_t *holder = nullptr, *config = nullptr, *vtable = nullptr;
+	float value = 0.0f;
+	if (!read(base + kConfigGlobal, &holder, sizeof(holder)) || !read(holder, &config, sizeof(config)) ||
+		!read(config, &vtable, sizeof(vtable)) || vtable != base + kConfigVtable ||
+		!read(config + kConfigFactor, &value, sizeof(value)) || !(value >= 0.1f && value <= 4.0f))
+		return nullptr;
+	return reinterpret_cast<float *>(config + kConfigFactor);
+}
+
+void release_bias(ID3D11DeviceContext *context);
+
+// Swaps the pixel shader samplers between the game's and the biased copies.
+void apply_mip_bias(ID3D11DeviceContext *context, bool scene)
+{
+	const bool wanted = scene && g_upscaling && g_out_width != 0 && g_width != 0;
+	if (!wanted && !g_bias_bound)
+		return;
+
+	const float bias = wanted ? std::log2(static_cast<float>(g_width) / g_out_width) + g_mip_offset : g_bias;
+	if (wanted && bias != g_bias) // sliders and presets rebuild the copies
+	{
+		release_bias(context);
+		g_bias = bias;
+	}
+
+	ID3D11SamplerState *samplers[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT] = {};
+	context->PSGetSamplers(0, D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT, samplers);
+	for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot)
+	{
+		ID3D11SamplerState *current = samplers[slot], *replacement = nullptr;
+		if (current == nullptr)
+			continue;
+		const auto original = g_originals.find(current);
+		if (!wanted)
+		{
+			if (original != g_originals.end())
+				replacement = original->second;
+		}
+		else if (original == g_originals.end())
+		{
+			auto found = g_biased.find(current);
+			if (found == g_biased.end())
+			{
+				D3D11_SAMPLER_DESC desc;
+				current->GetDesc(&desc);
+				ID3D11SamplerState *copy = nullptr;
+				// Shadow comparison samplers and single level ones stay as they are.
+				if (desc.Filter < D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT && desc.MaxLOD > 0.0f)
+				{
+					desc.MipLODBias += g_bias;
+					g_device->CreateSamplerState(&desc, &copy);
+				}
+				current->AddRef();
+				found = g_biased.emplace(current, copy).first;
+				if (copy != nullptr)
+					g_originals.emplace(copy, current);
+			}
+			replacement = found->second;
+		}
+		if (replacement != nullptr && replacement != current)
+			context->PSSetSamplers(slot, 1, &replacement);
+		current->Release();
+	}
+	g_bias_bound = wanted;
+}
+
+void release_bias(ID3D11DeviceContext *context)
+{
+	if (g_bias_bound && context != nullptr)
+		apply_mip_bias(context, false);
+	for (auto &entry : g_biased)
+	{
+		entry.first->Release();
+		if (entry.second != nullptr)
+			entry.second->Release();
+	}
+	g_biased.clear();
+	g_originals.clear();
+	g_bias_bound = false;
+}
+
+// Called before every draw: scene geometry gets this frame's offset, everything
+// else gets none. The game does not set the viewport again between all passes.
+// Whether the geometry of the draw being recorded is jittered.
+bool jittering()
+{
+	return g_enabled && !g_failed && g_jitter_mode != 4 && (g_upscaling ? !g_composed : !g_resolved) &&
+		g_frame <= g_last_resolve_frame + 1;
+}
+
+// Bindings are put back only while the slot still holds the replacement: the game
+// has already bound its next draw's resources when that draw's callback runs.
+void restore_depth(ID3D11DeviceContext *context)
+{
+	for (const Swapped &entry : g_swapped)
+	{
+		ID3D11ShaderResourceView *current = nullptr;
+		if (entry.compute)
+			context->CSGetShaderResources(entry.slot, 1, &current);
+		else
+			context->PSGetShaderResources(entry.slot, 1, &current);
+		if (current == g_depth_copy.srv)
+		{
+			if (entry.compute)
+				context->CSSetShaderResources(entry.slot, 1, &entry.original);
+			else
+				context->PSSetShaderResources(entry.slot, 1, &entry.original);
+		}
+		release(current);
+		entry.original->Release();
+	}
+	g_swapped.clear();
+}
+
+bool build_depth(ID3D11DeviceContext *context, ID3D11ShaderResourceView *source)
+{
+	ID3D11DeviceContext1 *context1 = nullptr;
+	if (FAILED(context->QueryInterface(&context1)))
+		return false;
+	ID3DDeviceContextState *previous = nullptr;
+	context1->SwapDeviceContextState(g_clean_state, &previous);
+	context1->ClearState();
+	const float values[4] = { g_jitter_x, g_jitter_y, 0, 0 };
+	context1->UpdateSubresource(g_sharpen_constants, 0, nullptr, values, 0, 0);
+	context1->CSSetShader(g_depth_shader, nullptr, 0);
+	context1->CSSetConstantBuffers(0, 1, &g_sharpen_constants);
+	context1->CSSetShaderResources(0, 1, &source);
+	context1->CSSetUnorderedAccessViews(0, 1, &g_depth_copy.uav, nullptr);
+	context1->Dispatch((g_width + 7) / 8, (g_height + 7) / 8, 1);
+	context1->ClearState();
+	context1->SwapDeviceContextState(previous, nullptr);
+	release(previous);
+	context1->Release();
+	g_depth_dirty = false;
+	return true;
+}
+
+// Replaces the scene depth in the texture slots the current shader reads it from.
+void swap_depth(ID3D11DeviceContext *context, ID3D11DeviceChild *shader, bool compute)
+{
+	if (!g_fix_depth || shader == nullptr || g_depth_copy.srv == nullptr || !jittering())
+		return;
+	uint32_t slots = 0;
+	{
+		const std::lock_guard<std::mutex> lock(g_shader_mutex);
+		const auto it = g_depth_slots.find(reinterpret_cast<uint64_t>(shader));
+		if (it != g_depth_slots.end())
+			slots = it->second;
+	}
+	for (UINT slot = 0; slots != 0; ++slot, slots >>= 1)
+	{
+		if ((slots & 1) == 0)
+			continue;
+		ID3D11ShaderResourceView *srv = nullptr;
+		if (compute)
+			context->CSGetShaderResources(slot, 1, &srv);
+		else
+			context->PSGetShaderResources(slot, 1, &srv);
+		if (srv == nullptr)
+			continue;
+		ID3D11Resource *resource = nullptr;
+		srv->GetResource(&resource);
+		bool swapped = false;
+		D3D11_SHADER_RESOURCE_VIEW_DESC view;
+		srv->GetDesc(&view);
+		if (resource == g_scene_depth && view.Format == DXGI_FORMAT_R24_UNORM_X8_TYPELESS && (!g_depth_dirty || build_depth(context, srv)))
+		{
+			if (compute)
+				context->CSSetShaderResources(slot, 1, &g_depth_copy.srv);
+			else
+				context->PSSetShaderResources(slot, 1, &g_depth_copy.srv);
+			g_swapped.push_back({ compute, slot, srv });
+			swapped = true;
+		}
+		release(resource);
+		if (!swapped)
+			srv->Release();
+	}
+}
+
+// Notes that the scene depth changed, so the copy has to be rebuilt.
+void track_depth_writes(ID3D11DeviceContext *context)
+{
+	if (g_depth_dirty)
+		return;
+	ID3D11DepthStencilState *state = nullptr;
+	UINT reference = 0;
+	context->OMGetDepthStencilState(&state, &reference);
+	D3D11_DEPTH_STENCIL_DESC desc = {};
+	desc.DepthEnable = TRUE;
+	desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+	if (state != nullptr)
+		state->GetDesc(&desc);
+	if (desc.DepthEnable && desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL)
+		g_depth_dirty = true;
+	release(state);
+}
+
+// Returns true for a draw of the scene geometry; fullscreen: not world geometry.
+bool apply_viewport(ID3D11DeviceContext *context, bool fullscreen, bool ui)
+{
+	if (g_width == 0 && g_scene_depth == nullptr)
+		return false;
+
+	D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+	UINT count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+	context->RSGetViewports(&count, viewports);
+	if (count != 1 || viewports[0].Width < 640.0f || std::fabs(viewports[0].TopLeftX) >= 1.0f || std::fabs(viewports[0].TopLeftY) >= 1.0f)
+		return false;
+
+	float x = 0.0f, y = 0.0f;
+	bool scene = false;
+	// When upscaling, the whole frame up to DLSS has to be jittered the same way,
+	// including the effects drawn after the game's resolve.
+	const bool active = g_enabled && !g_failed && !ui && g_jitter_mode != 4 &&
+		(g_upscaling ? !g_composed : !g_resolved) && g_frame <= g_last_resolve_frame + 1;
+	if (active && !fullscreen)
+	{
+		ID3D11DepthStencilView *dsv = nullptr;
+		context->OMGetRenderTargets(0, nullptr, &dsv);
+		if (dsv != nullptr)
+		{
+			ID3D11Resource *resource = nullptr;
+			dsv->GetResource(&resource);
+			if (resource == g_scene_depth)
+			{
+				scene = true;
+				x = g_jitter_x;
+				y = g_jitter_y;
+				++g_jittered_draws;
+			}
+			release(resource);
+			dsv->Release();
+		}
+	}
+
+	if (viewports[0].TopLeftX != x || viewports[0].TopLeftY != y)
+	{
+		viewports[0].TopLeftX = x;
+		viewports[0].TopLeftY = y;
+		context->RSSetViewports(1, viewports);
+	}
+	return scene;
+}
+
+uint32_t shader_hash(ID3D11DeviceChild *shader)
+{
+	if (shader == nullptr)
+		return 0;
+	uint32_t hash = 0;
+	{
+		const std::lock_guard<std::mutex> lock(g_shader_mutex);
+		const auto it = g_shaders.find(reinterpret_cast<uint64_t>(shader));
+		if (it != g_shaders.end())
+			hash = it->second;
+	}
+	shader->Release();
+	return hash;
+}
+
+bool handle_draw(command_list *cmd_list)
+{
+	auto *context = reinterpret_cast<ID3D11DeviceContext *>(cmd_list->get_native());
+	if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+		return false;
+
+	if (g_restore_srv != nullptr)
+	{
+		ID3D11ShaderResourceView *current = nullptr;
+		context->PSGetShaderResources(0, 1, &current);
+		if (current == g_ui_srv[0] || current == g_ui_srv[1])
+			context->PSSetShaderResources(0, 1, &g_restore_srv);
+		release(current);
+		release(g_restore_srv);
+	}
+
+	if (g_restore_constants_pending)
+	{
+		ID3D11Buffer *current = nullptr;
+		context->PSGetConstantBuffers(1, 1, &current);
+		if (current == g_mask_constants)
+			context->PSSetConstantBuffers(1, 1, &g_restore_constants);
+		release(current);
+		release(g_restore_constants);
+		g_restore_constants_pending = false;
+	}
+
+	restore_depth(context);
+
+	ID3D11PixelShader *ps = nullptr;
+	ID3D11VertexShader *vs = nullptr;
+	context->PSGetShader(&ps, nullptr, nullptr);
+	context->VSGetShader(&vs, nullptr, nullptr);
+	ID3D11PixelShader *const bound_ps = ps; // address only, shader_hash releases it
+	const uint32_t hash = shader_hash(ps);
+	const uint32_t vertex_hash = shader_hash(vs);
+	const bool ui = hash == kUiFlag || hash == kUiMaskFlag || vertex_hash == kUiFlag;
+
+	const bool scene = apply_viewport(context, vertex_hash != kProjectsFlag, ui);
+	apply_mip_bias(context, scene);
+	if (scene)
+		track_depth_writes(context);
+	if (hash != kResolveHash && hash != kResolveNoHistoryHash)
+		swap_depth(context, bound_ps, false);
+	const bool menu = g_frame > g_last_resolve_frame + 1; // no 3D scene is being resolved
+
+	if (hash == kCopyBackHash && g_skip_copy)
+	{
+		g_skip_copy = false;
+		return true;
+	}
+	if (hash == kResolveHash || hash == kResolveNoHistoryHash)
+	{
+		ID3D11DeviceContext1 *context1 = nullptr;
+		if (FAILED(context->QueryInterface(&context1)))
+			return false;
+		if (g_device == nullptr)
+			context->GetDevice(&g_device);
+
+		g_last_resolve_frame = g_frame;
+		g_resolved = true;
+		g_skip_copy = at_resolve(context1);
+		context1->Release();
+		return g_skip_copy;
+	}
+
+	if (!g_enabled || g_failed || (g_inputs_frame != g_frame && !(menu && g_upscaling && g_feature != nullptr)))
+		return false;
+	if (hash == kSmaaBlendHash)
+		return skip_smaa(context);
+	if (!g_upscaling)
+		return false;
+
+	if (hash == kFinalHash)
+	{
+		at_final(context);
+		return false;
+	}
+	if (!g_composed && ui)
+	{
+		ID3D11Resource *target = bound_target(context);
+		if (target != nullptr && is_frame(target))
+			compose(context, target);
+		release(target);
+	}
+	if (g_composed)
+	{
+		redirect_ui(context);
+		ID3D11Resource *target = bound_target(context);
+		if (hash == kUiMaskFlag && target != nullptr && target == g_ui)
+			fix_ui_mask(context);
+		release(target);
+	}
+	return false;
+}
+
+bool on_dispatch(command_list *cmd_list, uint32_t, uint32_t, uint32_t)
+{
+	auto *context = reinterpret_cast<ID3D11DeviceContext *>(cmd_list->get_native());
+	if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+		return false;
+	restore_depth(context);
+	ID3D11ComputeShader *shader = nullptr;
+	context->CSGetShader(&shader, nullptr, nullptr);
+	swap_depth(context, shader, true);
+	if (shader != nullptr)
+		shader->Release();
+	return false;
+}
+
+bool on_draw(command_list *cmd_list, uint32_t, uint32_t, uint32_t, uint32_t)
+{
+	return handle_draw(cmd_list);
+}
+
+bool on_draw_indexed(command_list *cmd_list, uint32_t, uint32_t, uint32_t, int32_t, uint32_t)
+{
+	return handle_draw(cmd_list);
+}
+
+bool on_draw_indirect(command_list *cmd_list, indirect_command type, resource, uint64_t, uint32_t, uint32_t)
+{
+	return type != indirect_command::dispatch && handle_draw(cmd_list);
+}
+
+// Whether a vertex shader reads a projection matrix. Screen quads of post passes
+// do not; world geometry does, however few vertices it has (glows, decals).
+bool uses_projection(const void *code, size_t size)
+{
+	ID3D11ShaderReflection *reflection = nullptr;
+	if (FAILED(D3DReflect(code, size, __uuidof(ID3D11ShaderReflection), reinterpret_cast<void **>(&reflection))))
+		return false;
+	D3D11_SHADER_DESC shader = {};
+	reflection->GetDesc(&shader);
+	bool found = false;
+	for (UINT i = 0; i < shader.ConstantBuffers && !found; ++i)
+	{
+		ID3D11ShaderReflectionConstantBuffer *buffer = reflection->GetConstantBufferByIndex(i);
+		D3D11_SHADER_BUFFER_DESC description = {};
+		if (FAILED(buffer->GetDesc(&description)))
+			continue;
+		for (UINT v = 0; v < description.Variables && !found; ++v)
+		{
+			D3D11_SHADER_VARIABLE_DESC variable = {};
+			if (FAILED(buffer->GetVariableByIndex(v)->GetDesc(&variable)) || (variable.uFlags & D3D_SVF_USED) == 0)
+				continue;
+			const std::string_view name(variable.Name);
+			found = name.find("Proj") != std::string_view::npos && name.find("Inv") == std::string_view::npos &&
+				name.find("Previous") == std::string_view::npos && name.find("Shadow") == std::string_view::npos;
+		}
+	}
+	reflection->Release();
+	return found;
+}
+
+uint32_t depth_slots(const void *code, size_t size)
+{
+	ID3D11ShaderReflection *reflection = nullptr;
+	if (FAILED(D3DReflect(code, size, __uuidof(ID3D11ShaderReflection), reinterpret_cast<void **>(&reflection))))
+		return 0;
+	D3D11_SHADER_DESC shader = {};
+	reflection->GetDesc(&shader);
+	uint32_t slots = 0;
+	for (UINT i = 0; i < shader.BoundResources; ++i)
+	{
+		D3D11_SHADER_INPUT_BIND_DESC binding = {};
+		if (FAILED(reflection->GetResourceBindingDesc(i, &binding)) || binding.Type != D3D_SIT_TEXTURE || binding.BindPoint >= 32)
+			continue;
+		const std::string_view name(binding.Name);
+		if (name.find("Depth") != std::string_view::npos && name.find("Shadow") == std::string_view::npos)
+			slots |= 1u << binding.BindPoint;
+	}
+	reflection->Release();
+	return slots;
+}
+
+void on_init_pipeline(device *, pipeline_layout, uint32_t count, const pipeline_subobject *subobjects, pipeline handle)
+{
+	for (uint32_t i = 0; i < count; ++i)
+	{
+		const bool pixel = subobjects[i].type == pipeline_subobject_type::pixel_shader;
+		if (pixel || subobjects[i].type == pipeline_subobject_type::compute_shader)
+		{
+			const auto *code = static_cast<const shader_desc *>(subobjects[i].data);
+			if (const uint32_t slots = depth_slots(code->code, code->code_size))
+			{
+				const std::lock_guard<std::mutex> lock(g_shader_mutex);
+				g_depth_slots[handle.handle] = slots;
+			}
+		}
+		if (!pixel && subobjects[i].type != pipeline_subobject_type::vertex_shader)
+			continue;
+		const auto *desc = static_cast<const shader_desc *>(subobjects[i].data);
+		const uint8_t *bytes = static_cast<const uint8_t *>(desc->code);
+		uint32_t hash = 2166136261u;
+		for (size_t k = 0; k < desc->code_size; ++k)
+			hash = (hash ^ bytes[k]) * 16777619u;
+
+		if (!pixel || (hash != kResolveHash && hash != kResolveNoHistoryHash && hash != kCopyBackHash &&
+			hash != kSmaaBlendHash && hash != kFinalHash))
+		{
+			// The HUD shaders name their constant buffer in the reflection data.
+			const std::string_view code(reinterpret_cast<const char *>(bytes), desc->code_size);
+			if (code.find("FireUiPrimitive") != std::string_view::npos)
+				hash = pixel && code.find("_PostFxMaskViewportSize") != std::string_view::npos &&
+					code.find("PostFxMaskTexture") != std::string_view::npos ? kUiMaskFlag : kUiFlag;
+			else if (!pixel && uses_projection(bytes, desc->code_size))
+				hash = kProjectsFlag;
+			else
+				continue;
+		}
+		const std::lock_guard<std::mutex> lock(g_shader_mutex);
+		g_shaders[handle.handle] = hash;
+	}
+}
+
+void on_destroy_pipeline(device *, pipeline handle)
+{
+	const std::lock_guard<std::mutex> lock(g_shader_mutex);
+	g_shaders.erase(handle.handle);
+	g_depth_slots.erase(handle.handle);
+}
+
+float halton(uint32_t index, uint32_t base)
+{
+	float result = 0.0f, fraction = 1.0f;
+	for (; index != 0; index /= base)
+	{
+		fraction /= base;
+		result += fraction * (index % base);
+	}
+	return result;
+}
+
+void save_settings()
+{
+	reshade::set_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
+	reshade::set_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
+	reshade::set_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
+	reshade::set_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
+	reshade::set_config_value(nullptr, "WDDLSS", "MipOffset", g_mip_offset);
+	reshade::set_config_value(nullptr, "WDDLSS", "JitterStrength", g_jitter_strength);
+}
+
+void set_enabled(bool enabled)
+{
+	g_enabled = enabled;
+	g_reset = true;
+	log_line("DLAA %s", g_enabled ? "on" : "off (game Temporal SMAA)");
+}
+
+void set_jitter_mode(int mode)
+{
+	g_jitter_mode = mode;
+	g_reset = true;
+	log_line("jitter mode %d (%s)", mode, kJitterModeNames[mode]);
+}
+
+void on_present(effect_runtime *runtime)
+{
+	static bool f8_down = false, f9_down = false;
+	const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+	const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
+
+	++g_frame;
+	if (f8 && !f8_down)
+	{
+		set_enabled(!g_enabled);
+		save_settings();
+		Beep(g_enabled ? 1200 : 500, 120);
+	}
+	if (f9 && !f9_down)
+	{
+		set_jitter_mode((g_jitter_mode + 1) % kJitterModes);
+		save_settings();
+		Beep(700 + 150 * g_jitter_mode, 120);
+	}
+	f8_down = f8;
+	f9_down = f9;
+
+	uint32_t width = 0, height = 0;
+	runtime->get_screenshot_width_and_height(&width, &height);
+	g_screen_width = width;
+	g_screen_height = height;
+
+	// Offset for the next frame, in render pixels, y down. Upscaling needs more
+	// phases, by the square of the scale.
+	const float ratio = g_upscaling && g_width != 0 ? static_cast<float>(g_out_width) / g_width : 1.0f;
+	g_phase = g_phase % static_cast<uint32_t>(std::ceil(8.0f * ratio * ratio)) + 1;
+	g_jitter_x = halton(g_phase, 2) - 0.5f;
+	g_jitter_y = halton(g_phase, 3) - 0.5f;
+	if (g_jitter_mode == 1 || g_jitter_mode == 3) g_jitter_x = -g_jitter_x;
+	if (g_jitter_mode == 2 || g_jitter_mode == 3) g_jitter_y = -g_jitter_y;
+	if (g_jitter_mode == 4) g_jitter_x = g_jitter_y = 0.0f;
+	g_jitter_x *= g_jitter_strength;
+	g_jitter_y *= g_jitter_strength;
+
+	g_resolved = false;
+	g_depth_dirty = true;
+	g_composed = false;
+	g_ui_source = nullptr;
+	g_skip_copy = false;
+	g_last_jittered_draws = g_jittered_draws;
+	g_jittered_draws = 0;
+}
+
+void draw_settings(effect_runtime *)
+{
+	bool enabled = g_enabled;
+	if (ImGui::Checkbox("DLSS (F8), off = game anti-aliasing and stretch", &enabled))
+	{
+		set_enabled(enabled);
+		save_settings();
+	}
+	int mode = g_jitter_mode;
+	if (ImGui::Combo("Jitter (F9)", &mode, kJitterModeNames, kJitterModes))
+	{
+		set_jitter_mode(mode);
+		save_settings();
+	}
+	if (float *factor = render_factor())
+	{
+		int quality = -1;
+		for (int i = 0; i < kQualities; ++i)
+			if (std::fabs(*factor - kQualityFactors[i]) < 0.01f)
+				quality = i;
+		// The engine reads the factor every frame and saves it with its settings.
+		if (ImGui::Combo("Quality", &quality, kQualityNames, kQualities) && quality >= 0)
+		{
+			*factor = kQualityFactors[quality];
+			g_reset = true;
+			log_line("render scale factor %.3f", *factor);
+		}
+	}
+	else
+		ImGui::TextUnformatted("Render scale setting not found in this game version.");
+	if (ImGui::SliderFloat("Jitter strength", &g_jitter_strength, 0.0f, 1.0f, "%.2f"))
+		save_settings();
+	// 1.0 and above cancels the bias in every upscaling preset.
+	if (ImGui::SliderFloat("Texture mip offset", &g_mip_offset, -1.0f, 1.6f, "%.2f"))
+		save_settings();
+	if (ImGui::Checkbox("Depth correction", &g_fix_depth))
+		save_settings();
+	if (ImGui::SliderFloat("Sharpness", &g_sharpness, 0.0f, 1.0f, "%.2f"))
+		save_settings();
+
+	ImGui::Separator();
+	if (g_frame > g_last_resolve_frame + 5)
+		ImGui::TextUnformatted("Resolve pass not running. Set the game's anti-aliasing to Temporal SMAA.");
+	else if (g_failed)
+		ImGui::TextUnformatted("DLSS failed to start, see wddlss.log.");
+	else
+	{
+		ImGui::Text("Resolution: %u x %u -> %u x %u", g_width, g_height, g_out_width, g_out_height);
+		ImGui::Text("Jittered draws last frame: %u", g_last_jittered_draws);
+	}
+}
+
+void on_destroy_device(device *device)
+{
+	if (g_device == nullptr || reinterpret_cast<ID3D11Device *>(device->get_native()) != g_device)
+		return;
+	if (g_feature != nullptr)
+		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
+	g_feature = nullptr;
+	if (g_params != nullptr)
+	{
+		NVSDK_NGX_D3D11_DestroyParameters(g_params);
+		NVSDK_NGX_D3D11_Shutdown1(g_device);
+		g_params = nullptr;
+	}
+	release(g_motion);
+	release(g_depth);
+	release(g_output);
+	release(g_final);
+	release(g_low_color);
+	release(g_clean);
+	release(g_clean_shader);
+	release(g_depth_copy);
+	release(g_depth_shader);
+	for (const Swapped &entry : g_swapped)
+		entry.original->Release();
+	g_swapped.clear();
+	release(g_mask_shader);
+	release(g_mask_uav);
+	release(g_mask_scratch);
+	release(g_mask_constants);
+	release(g_mask_scale);
+	release(g_restore_constants);
+	g_restore_constants_pending = false;
+	release(g_high_color);
+	release_ui();
+	release(g_restore_srv);
+	release(g_convert_shader);
+	release(g_stretch_shader);
+	release(g_linear);
+	release_bias(nullptr);
+	release(g_edge_column);
+	release(g_edge_row);
+	release(g_sharpen_constants);
+	release(g_sharpen_shader);
+	release(g_inputs_shader);
+	release(g_clean_state);
+	release(g_device);
+	g_scene_depth = nullptr;
+	g_width = g_height = g_out_width = g_out_height = 0;
+	g_failed = false;
+}
+
+}
+
+extern "C" __declspec(dllexport) const char *NAME = "Watch Dogs DLSS";
+extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA and DLSS upscaling in place of Temporal SMAA. F8 on/off, F9 jitter mode.";
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+	{
+		if (!reshade::register_addon(module))
+			return FALSE;
+
+		wchar_t path[MAX_PATH];
+		GetModuleFileNameW(module, path, MAX_PATH);
+		g_dir = path;
+		g_dir.resize(g_dir.find_last_of(L'\\'));
+		g_log = _wfopen((g_dir + L"\\wddlss.log").c_str(), L"w");
+
+		reshade::get_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
+		reshade::get_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
+		reshade::get_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
+		reshade::get_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
+		reshade::get_config_value(nullptr, "WDDLSS", "MipOffset", g_mip_offset);
+		reshade::get_config_value(nullptr, "WDDLSS", "JitterStrength", g_jitter_strength);
+		if (g_jitter_mode < 0 || g_jitter_mode >= kJitterModes)
+			g_jitter_mode = 0;
+
+		reshade::register_overlay("Watch Dogs DLAA", draw_settings);
+		reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
+		reshade::register_event<reshade::addon_event::destroy_pipeline>(on_destroy_pipeline);
+		reshade::register_event<reshade::addon_event::dispatch>(on_dispatch);
+		reshade::register_event<reshade::addon_event::draw>(on_draw);
+		reshade::register_event<reshade::addon_event::draw_indexed>(on_draw_indexed);
+		reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(on_draw_indirect);
+		reshade::register_event<reshade::addon_event::reshade_present>(on_present);
+		reshade::register_event<reshade::addon_event::destroy_device>(on_destroy_device);
+	}
+	else if (reason == DLL_PROCESS_DETACH)
+	{
+		reshade::unregister_addon(module);
+		if (g_log != nullptr)
+			fclose(g_log);
+	}
+	return TRUE;
+}
