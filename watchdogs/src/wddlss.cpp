@@ -1462,13 +1462,11 @@ void on_present(effect_runtime *runtime)
 	{
 		set_enabled(!g_enabled);
 		save_settings();
-		Beep(g_enabled ? 1200 : 500, 120);
 	}
 	if (f9 && !f9_down)
 	{
 		set_jitter_mode((g_jitter_mode + 1) % kJitterModes);
 		save_settings();
-		Beep(700 + 150 * g_jitter_mode, 120);
 	}
 	f8_down = f8;
 	f9_down = f9;
