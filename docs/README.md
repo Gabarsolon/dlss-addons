@@ -1,0 +1,26 @@
+# Notes on the three add-ons
+
+What we know about getting DLSS into games that never had it, from three games
+done as ReShade add-ons. Written down so the next game starts from this, not from
+nothing.
+
+| Page | What is in it |
+|---|---|
+| [how-it-works.md](how-it-works.md) | The method that all three share, and the problems that came back in each |
+| [nfs-2015.md](nfs-2015.md) | Need for Speed (2015): TAA with real jitter, render scale in memory, garage |
+| [watch-dogs.md](watch-dogs.md) | Watch Dogs: no jitter at all, hidden render scale, HDR and OptiScaler |
+| [ac-syndicate.md](ac-syndicate.md) | Assassin's Creed Syndicate: two jitter positions, no motion for characters, exposure bug |
+| [pitfalls.md](pitfalls.md) | Everything that went wrong, by symptom, with the cause |
+
+How sure to be: a line is **confirmed** when a person saw it in the running game
+or a measurement shows it. **Suspected** means reasoned or seen once. Where the
+text does not say, it is confirmed. Everything was done on one PC (RTX 5060
+Laptop, 2560x1440), so other cards, resolutions and game builds are untested.
+
+What is not here: game shader bytecode or disassembly (not ours to publish).
+Shaders are named by the hash the add-ons use to find them; a game update that
+changes a shader changes its hash.
+
+The code is the other half: each game's folder has its README (user view) and the
+sources. `tools/hot-reload` is the development helper described in
+[how-it-works.md](how-it-works.md#developing-without-restarting-the-game).

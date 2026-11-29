@@ -1,0 +1,67 @@
+# DLSS add-ons
+
+ReShade add-ons (D3D11, x64, C++20) that give DLSS/DLAA to games without it.
+
+| Game | Folder | Source |
+|---|---|---|
+| Need for Speed (2015) | `nfs2015/` | one file, `src/dlss.cpp` |
+| Watch Dogs | `watchdogs/` | one file, `src/wddlss.cpp` |
+| Assassin's Creed Syndicate | `acsyndicate/` | `src/loader.cpp` + `src/core.cpp` + `src/host.h`, built into one DLL for release |
+
+Start with `docs/`: it holds what is known about each game, the method all three
+share and every bug met, by symptom (`docs/pitfalls.md`). Then read the game's
+`README.md` (DLSS input mapping, passes, controls, known limits) and, for
+`acsyndicate/`, its `AGENTS.md`. Keep the README in step with user-visible
+changes, and the docs with anything learnt.
+
+## Build
+
+- Run the `build.bat` in the folder you are changing (`acsyndicate/` also has
+  `build_release.bat`: the release is that one). Output goes to its `build/`.
+- `SDK` must point at the ReShade, ImGui 1.92.5 and NGX files (layout in each
+  game's `README.md`). Unset, it falls back to an `external/` folder.
+- There are no automated unit tests. A clean build proves only that it compiles;
+  behaviour is verified in the running game, by the add-on's log in the game
+  folder and by what the user sees. Report in-game behaviour as unverified until
+  one of those confirms it.
+- Shaders are compiled when the add-on runs, not by `build.bat`.
+  `acsyndicate/tools/check_shaders.py` compiles every HLSL string in its source;
+  run it after any shader edit, and do the same for the other games.
+
+## Reverse engineering
+
+- Passes are identified by a hash of shader bytecode (`k...ShaderHash`).
+- `<game>/tools/probe` is the capture add-on; `<game>/tools/*.py` read its
+  captures and disassemble shaders. `acsyndicate/` has no probe copy; build one
+  from another game's if a new pass must be found.
+- The games' `tools/` are separate copies, and so are the add-ons: they share no
+  code.
+- `tools/hot-reload` swaps add-on code while a game runs. It is for development
+  only; releases are a single `.addon64`. See its `README.md`. `acsyndicate/`
+  builds the same idea in (`ACS_DEV`), with test code that a release leaves out.
+
+## Rules that hold for every game
+
+- Do not patch game code or defeat protection. The add-ons change draw calls
+  through ReShade and write checked data values in their own process.
+- Do not force a DLSS preset or model: tune the inputs for the default one.
+- Say what was tested in the game and what was not; a release the user has not
+  played is a pre-release.
+- Play offline: add-ons in an online game are at the player's own risk (the
+  READMEs say so).
+
+## What stays out of git
+
+- Game shader bytecode and disassembly (`*.cso`, `*.asm`): not ours to publish,
+  including as excerpts in docs or commit messages. Hashes are fine. Probe
+  captures contain bytecode too.
+- `nvngx_dlss.dll` and the SDK files: users and builders fetch them from the
+  vendors.
+- Memory scanners, trigger files for tests with paths from one PC, game folders.
+
+## Commits and releases
+
+Conventional Commits (`feat:`, `fix:`, `docs:`), with the game named in the
+subject when the change is specific to one. Tags are `<game>-vX.Y.Z` (the first
+game, NFS, is plain `vX.Y.Z`). Release assets: the single `.addon64` and a zip with
+it, the install notes and the licence.

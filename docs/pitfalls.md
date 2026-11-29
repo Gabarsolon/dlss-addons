@@ -1,0 +1,87 @@
+# Pitfalls, by symptom
+
+What a thing looked like, what it turned out to be, and where. Check this before
+spending an evening on a symptom that has been seen.
+
+## Nothing happens
+
+| Symptom | Cause | Game |
+|---|---|---|
+| DLAA on, picture unchanged | Depth direction unknown: a gate waited for a depth clear that the loader filtered out (under 1280 wide, to skip shadow maps) | AC Syndicate |
+| DLAA on, picture unchanged | The pass runs on deferred contexts; the add-on only looked at the immediate one | AC Syndicate |
+| "Not running" in the overlay | Wrong anti-aliasing mode in the game, or a game update changed a shader (hash) | all |
+| HUD draws vanish | Only draws with a known shader hash were forwarded; the HUD draws had hash 0 | AC Syndicate |
+
+## Flicker or shimmer
+
+| Symptom | Cause | Game |
+|---|---|---|
+| Flicker over the whole image | Jitter sign inverted, or extra offsets beyond half a pixel | AC Syndicate |
+| Shimmer on every object, standing still | Motion vector texture includes the jitter, or is too coarse for the camera's slow sway | AC Syndicate |
+| Lit surfaces and headlights flicker | Shaders rebuild positions from depth that is shifted by the viewport offset | Watch Dogs |
+| Sun shadows flicker | The same, in the shadow lookup | AC Syndicate |
+| Fence gaps flicker | Depth correction extrapolated across a one-pixel gap to the far plane | Watch Dogs |
+| Distant lights flicker in depth of field | The game's DOF blurs the jittered input | Watch Dogs |
+| Label in the HUD flickers | A mask lookup in render coordinates, HUD drawn at screen size | Watch Dogs |
+| Grid pattern on a surface | Went away with jitter off; suspected the same depth reads (the depth correction was not separately checked against it) | Watch Dogs |
+
+## Edges and lines
+
+| Symptom | Cause | Game |
+|---|---|---|
+| One-pixel blue line at the bottom and right | Negative viewport offset leaves the first row and column unwritten | Watch Dogs |
+| Bright band along the bottom and right while moving | The same, smeared by fog and motion blur | AC Syndicate |
+| Dark rims on edges | Depth correction took the neighbouring pixel's depth | AC Syndicate |
+| Black horizontal stripes in DLSS output (one frame in twelve) | Jitter given to DLSS beyond about half a pixel; suspected | AC Syndicate |
+
+## Ghosting
+
+| Symptom | Cause | Game |
+|---|---|---|
+| Ghost on every object | Coarse motion vectors, camera sway | AC Syndicate |
+| Ghost on a character's own animation | No motion vectors for characters | AC Syndicate |
+| Ghost after a stable depth of field accumulation | No rejection; added depth rejection, a tighter clamp and motion weighting | Watch Dogs |
+
+## Colour and brightness
+
+| Symptom | Cause | Game |
+|---|---|---|
+| Crushed shadows in HDR | The add-on applied a gamma curve to RenoDX's linear frame | Watch Dogs |
+| Blurry first picture in HDR | DLSS created before the HDR frame existed | Watch Dogs |
+| Picture turns red | A restore at the next draw overwrote slots the game had bound since | Watch Dogs |
+| Picture dark, ambient light missing, after a resolution change | A direct jump from one size to another; go through 50% and wait | AC Syndicate |
+| Picture white after a resolution change | The game's auto exposure ran away (over 100000); another resize cures it | AC Syndicate |
+| Black output from DLSS, success reported | Needed the feature created again | AC Syndicate |
+
+## Freezes and crashes
+
+| Symptom | Cause | Game |
+|---|---|---|
+| Freeze with OptiScaler | The add-on cast OptiScaler's D3D12 command lists to D3D11. Check `device_api` | Watch Dogs, probably NFS |
+| Crash after loading | A lock re-entered from ReShade's `destroy_resource` | NFS 2015 |
+| Hang leaving the garage | ABBA deadlock between the add-on's lock and D3D's, in `destroy_resource` on a loading thread | NFS 2015 |
+| Black screen with OptiScaler | The EA app's in-game overlay | NFS 2015 |
+
+## Frame rate
+
+| Symptom | Cause | Game |
+|---|---|---|
+| Low GPU use, poor frame rate | A blocking `Map` every frame, and a system call per draw | AC Syndicate |
+| 6 ms of render-thread time a frame | Texture mip bias applied at every draw: all recording threads queue on one lock. Do it when the game binds samplers, with a per-thread cache | AC Syndicate |
+| Less gain than the render scale suggests | DLSS (default model about 3.5 ms at 1440p on the test card) plus the add-on's own passes | AC Syndicate |
+
+How to tell GPU bound from processor bound: switch to a cheaper DLSS model. Its
+GPU time falls; if the frame rate stays and the card's load falls, the processor
+is the limit. Time the add-on's draw hook per thread to see whose.
+
+## Tooling traps
+
+- Python edits to source through a shell: backslash escapes eat the file (`\v`
+  became a vertical tab inside a path). Write scripts to a file.
+- HLSL is compiled at run time; a clean build proves nothing about it. Compile every
+  shader string with `D3DCompile` after editing. `cbuffer Pass` is a reserved name.
+- A game that loses focus pauses itself and runs slower in the background: speed
+  tests need the window focused.
+- Hot-swapping code while the game runs: whatever the new core needs to know
+  (the depth direction, say) must be learnt again or kept in the loader's state.
+- Nothing in these notes needs a code patch, and the add-ons do not make one.
