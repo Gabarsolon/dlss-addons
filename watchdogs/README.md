@@ -4,8 +4,8 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Status: early.** Tested on one PC only: 2560x1440 SDR, RTX 5060 Laptop GPU,
-Ubisoft Connect version.
+**Status: early.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+RTX 5060 Laptop GPU, Ubisoft Connect version.
 
 ## Requirements
 
@@ -20,8 +20,15 @@ Ubisoft Connect version.
 1. Copy `wddlss.addon64` and `nvngx_dlss.dll` into the game's `bin` folder.
 2. Start the game and set anti-aliasing to **Temporal SMAA**.
 
-Remove other tools that hook DLSS or add their own DLAA (OptiScaler,
-DLSS5-Feeder, DLSS 5 add-ons), or they will interfere.
+Remove other tools that add their own DLSS or DLAA (DLSS5-Feeder, DLSS 5
+add-ons), or they will interfere. OptiScaler is optional and not needed.
+
+## HDR
+
+Works together with the RenoDX add-on for Watch Dogs (tested with its 2025-06-15
+build), including the upscaling presets. RenoDX combined with OptiScaler's
+Neural Rendering does not work: OptiScaler reports a shader that would not
+compile.
 
 ## Controls
 
@@ -31,13 +38,21 @@ ReShade overlay, Add-ons tab, **Watch Dogs DLSS**:
 |---|---|---|
 | DLSS | F8 | Off gives you the game's own picture, for comparison |
 | Jitter | F9 | Sign of the camera jitter. Leave on *Normal* |
-| Quality | | DLAA 100%, Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%. Applies at once |
-| Jitter strength | | Leave at 1.0 |
+| Quality | | DLAA 100%, Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%. Applies at once and is remembered |
+| Jitter strength | | Default 1.0. Lower it if something small still flickers |
 | Texture mip offset | | Texture sharpness when upscaling, default -0.5. Higher is blurrier |
+| Depth of field | | The game has no option for it. Off removes the blur of distant things |
+| Stable depth of field | | Stops distant lights flickering in the blur when upscaling. Leave on |
 | Depth correction | | Leave on. Off brings back flicker in lights |
-| Sharpness | | 0 (off) to 1, RCAS applied to the DLSS output |
+| Sharpness | | 0 (off) to 1, RCAS applied to the DLSS output. Lower it if thin wires look jagged |
 
 Log: `wddlss.log` in the `bin` folder.
+
+## "DLSS failed to start"
+
+Check that you have an NVIDIA RTX card with a current driver, that
+`nvngx_dlss.dll` is in the `bin` folder next to the add-on, and that no other
+DLSS mod is installed. If it still fails, open an issue with `bin\wddlss.log`.
 
 ## Render scale
 
@@ -54,8 +69,8 @@ game closed. Set it back to `1` if you remove the add-on.
 ## Known issues
 
 - Text on slowly turning tyres is blurry.
-- Not tested with HDR mods. RenoDX for Watch Dogs changes the frame formats the
-  add-on looks for.
+- A little flicker can remain on very small, distant things.
+- Fence mesh can shimmer in fast motion on the upscaling presets.
 - Passes are found by a hash of their shader. Graphics settings other than the
   ones tested (Ultra) may use shaders the add-on does not recognise.
 
