@@ -1,6 +1,6 @@
 # Watch Dogs (2014)
 
-Add-on: `watchdogs/`, v1.0.0/v1.1.0 and v1.2.0 pre-release. DLAA and super resolution.
+Add-on: `watchdogs/`, v1.0.0/v1.1.0 and v1.2.0. DLAA and super resolution.
 Set the game's anti-aliasing to **Temporal SMAA**.
 
 The overlay's **Enable hotkeys** checkbox controls the add-on's F8/F9 actions
@@ -212,7 +212,7 @@ layouts. A local prototype now replaces the mod's tonemapping, native/SR output
 and sixteen UI variants, preserving the mod's PQ LUT lookup and using the actual
 upstream floating-point scene. Its D3D12 callback guard passed an isolated test.
 The user confirmed working HDR appearance/brightness sliders during release
-preparation. This modified RenoDX build is distributed as an optional preview
+preparation. This modified RenoDX build is distributed as an optional compatibility build
 with its upstream license and source patch. Runtime Neural Rendering compatibility
 with this new build remains unverified.
 

@@ -1,6 +1,6 @@
 # Watch Dogs DLSS
 
-## 1.2.0 pre-release — 2026-11-30
+## 1.2.0 — 2026-11-30
 
 - Add Windy City II 1.3.0 shader support in DLAA and all SR presets.
 - Fix missing HUD/menus in Windy City SR by recognizing its filtered final pass.
@@ -13,7 +13,7 @@
 - Add a remembered Enable hotkeys checkbox below Sharpness for F8/F9 and the
   development-only F10 capture. Overlay controls remain available when disabled.
 - Recognize the output shaders in the optional Windy City RenoDX compatibility
-  preview, preserving the high-resolution HUD in HDR SR.
+  build, preserving the high-resolution HUD in HDR SR.
 - Add a development loader and four-frame GPU diagnostics in source builds.
   The player download remains one add-on file, without development capture code.
 
@@ -24,9 +24,9 @@ shaders compiled; checked headlight data round-trip and on/off restoration.
 The exact standalone release binary has not yet had a separate gameplay session.
 
 Known limits: residual distant-light/bloom flicker, fence shimmer, tyre-text blur,
-one tested PC/game build, and unverified combinations of the new RenoDX preview
+one tested PC/game build, and unverified combinations of the new RenoDX build
 with OptiScaler Neural Rendering. Fourteen rarer Windy City UI shader variants
-are not covered by the RenoDX preview. No reflection/sharpening change was made
+are not covered by the RenoDX build. No reflection/sharpening change was made
 for the car-speckle report; the user asked to leave that investigation.
 
 ## 1.1.0 — 2026-11-29

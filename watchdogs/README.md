@@ -4,7 +4,7 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Version: 1.2.0 pre-release.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.0.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
 
 ## Requirements
@@ -26,12 +26,12 @@ add-ons), or they will interfere. OptiScaler is optional and not needed.
 ## HDR
 
 The base game was tested with the 2025-06-15 RenoDX build, including upscaling.
-**Windy City II 1.3.0 needs the separate optional RenoDX compatibility preview**
+**Windy City II 1.3.0 needs the separate optional RenoDX compatibility build**
 provided with this release: the original RenoDX shaders do not match that mod.
 Its HDR brightness controls were confirmed working in DLAA and SR. Replace the
 old RenoDX add-on; keep only one RenoDX Watch Dogs add-on active.
 
-The compatibility preview is a modified build of
+The compatibility build is a modified build of
 [RenoDX](https://github.com/clshortfuse/renodx), not an upstream release. Its
 source patch, build base and license are in [renodx-compat](renodx-compat).
 It retains D3D11-only callbacks to avoid interfering with OptiScaler's D3D12

@@ -55,7 +55,7 @@ if ($RenoDxBinary) {
         'LICENSE' = Join-Path $compatDir 'LICENSE'
         'source/windy-city-ii.patch' = Join-Path $compatDir 'windy-city-ii.patch'
     }
-    $compatZip = Join-Path $outDir "RenoDX-WindyCityII-$Version-preview.zip"
+    $compatZip = Join-Path $outDir "RenoDX-WindyCityII-$Version.zip"
     Write-Package $compatZip $compat
     $artifacts += $compatZip
 }

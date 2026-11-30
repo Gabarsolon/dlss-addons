@@ -7,3 +7,7 @@ external/
 # disassembly of game shaders is not ours to publish
 *.asm
 *.cso
+# Local upload credentials
+.env
+.env.*
+!.env.example
