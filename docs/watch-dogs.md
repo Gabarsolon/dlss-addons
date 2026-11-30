@@ -1,7 +1,13 @@
 # Watch Dogs (2014)
 
-Add-on: `watchdogs/`, released as v1.0.0 and v1.1.0. DLAA and super resolution.
+Add-on: `watchdogs/`, v1.0.0/v1.1.0 and v1.2.0 pre-release. DLAA and super resolution.
 Set the game's anti-aliasing to **Temporal SMAA**.
+
+The overlay's **Enable hotkeys** checkbox controls the add-on's F8/F9 actions
+and development F10 capture. `WDDLSS/HotkeysEnabled` defaults on and persists
+across restarts/core reloads. Disabling shortcuts leaves the overlay controls
+and file-triggered diagnostics available. Key-down states still update while
+disabled, so re-enabling does not treat a held key as a fresh press.
 
 ## The game
 
@@ -97,6 +103,118 @@ flicker but looked bad (the depth correction was the real fix).
 - Below native, the add-on swaps in RenoDX's output shader for the game's final
   copy.
 - Both confirmed in game.
+
+### The Fall of Windy City II 1.3.0
+
+Pause-background flicker (2026-11-30): the menu still renders/resolves the 3D
+scene, so absence of a resolve is not a pause detector. Its `GridGradient`
+world effect draws after the resolve against scene depth. Cycling viewport
+jitter underneath this late effect makes the background unstable. Detect the
+effect by its reflected buffer name, hold jitter at zero while it is present,
+and reset DLSS history at both transitions. Gameplay jitter resumes when it
+disappears. DLSS stays enabled. Four native-resolution HDR frames showed mean
+RGB differences before UI fall from .0412 to .0000276, and final menu differences
+from .0192 to .0000186. The user confirmed the flicker gone in DLAA and SR.
+
+Distant-light investigation: the user confirmed jitter strength zero stops the
+flicker but harms image quality. Four Performance/HDR image frames at strength
+one showed lamps nearly vanishing before depth of field (one region summed
+14.7, .59, 6.0, 20.4), then being enlarged by the post effects. A test option,
+`WindyCityStableDistantLights`, filters only distant, slow-moving highlights in
+the DOF input, leaving the full-frame DOF accumulation option off. The shader
+reprojects history by motion plus the difference between previous/current SR
+jitter; it keeps blur and sharp colour in the same jittered pixel grid. DLAA's
+already-resolved colour uses zero jitter difference. In the first live sample,
+near pixels were unchanged and selected light-region brightness variation was
+lower. The user subsequently confirmed
+improvement but reported residual bloom flicker. The bloom extractor
+(`16342df3`) reads the post-DOF composite, which retains a sharp colour component
+outside the stabilized DOF input. The filter now also processes that extraction
+input with a separate history, preserving the sharp scene and the mod's bloom
+sampling. Both histories reset at pause-grid transitions. The new bloom path
+is compiled and hot-loaded. The user still reports a little residual flicker;
+further tuning was deferred while retaining the current improvement. Diagnostic
+sequences also retain bloom input/output and DLSS output before/after sharpening
+for a separate report of white reflection pixels during car motion. That capture
+already contains the bright car speckles in the unresolved HDR scene and the
+pre-DLSS image; sharpening increases their intensity but does not introduce them.
+The user reported they seem to persist with F8 off and asked to leave that
+artifact alone. No reflection or sharpening change was made for this report.
+
+Headlight shadows: global `SpotsCastShadows` remains enabled, but the mod's
+`dynamiclightprefab.lib` sets `bCastShadow` to false on the ten ordinary
+`Vehicle.Vehicle_Headlight*` entries. Cinematic and `.CG` variants and auxiliary
+GI lights are separate entries. The optional preparation tool appends a
+database changing only those ten flags and stores a checked FAT v8 entry switch.
+The overlay toggles the entry atomically, preserving the original FAT backup;
+this applies at the next launch because the engine loads the database at startup.
+Preparation verifies every field after serialization and rejects any other
+semantic change. Data round-trip and on/off switching were checked locally;
+the user confirmed restored shadows after restarting during release preparation.
+
+DLSS compatibility status: the user confirmed DLAA works with the initial
+seven-shader hash mapping. SR then lost the HUD and menus and showed a flickering
+image, despite successful DLSS evaluations at 1280x720 -> 2560x1440.
+
+The development trace isolated the missing final pass: native resolution uses
+`d5cfbbc3`, while SR uses its filtered-sampler variant `681fca95`. HUD draws were
+correctly redirected to the full-resolution target, but the unrecognised SR
+final pass still sampled the original low-resolution frame, which no longer
+received those HUD draws and had not been temporally resolved. Both final
+variants have the same seven instructions and resource/constant layout. Mapping
+`681fca95` to the existing final-pass handler was installed live. A fresh capture
+confirms that mapping is active with composed full-resolution HUD draws. The user
+confirmed SR, HUD and menus now work, with the earlier flickering gone.
+
+The remaining SR-only ghosting was isolated by a user A/B test: turning off
+**Stable depth of field (upscaling)** removed it. That extra accumulation does
+not run in DLAA. The mod now has a separate
+`WindyCityStableDepthOfField` setting, off by default, while the base game's
+`StableDepthOfField` behavior is preserved. The overlay still permits opting
+back in and explains the default. This keeps normal depth of field enabled;
+only the add-on's extra temporal accumulation is disabled. No DLSS model or
+motion-vector changes were needed for this ghosting report.
+
+For this investigation, `watchdogs/build_dev.bat` now builds the development
+loader and reloadable core described in the game's README. It forwards the same
+draw, indirect, dispatch, pipeline and device events as the single-file build.
+The loader retains game shader bytecode and replays it into a replacement core,
+so changed shader recognition takes effect without recreating the game device.
+The development-only F10 trace records post-resolve draws and HUD composition;
+an armed trigger file waits for SR gameplay. Builds, ABI checks and isolated
+reload/replay/failure-recovery checks passed. The first live core update was also
+confirmed: generation 2 replayed 3570 pipelines in the existing game process, and
+the next capture reported the new core's build time and SR final-pass mapping.
+
+The mod replaces the game's shaders. Restoring the DLSS pass hashes alone does
+not restore RenoDX HDR: RenoDX also identifies its replacement targets by shader
+hash. The add-on can load, expose its sliders and select an scRGB swapchain
+while none of its colour-processing shaders run.
+
+Evidence from the 2026-11-30 investigation, with RenoDX v0.2025.615.1525:
+
+- Comparing captured shader hashes against all 42 distinct DXBC shaders embedded
+  in the installed RenoDX binary found seven replacement shaders in the older
+  working capture (21 draws across three frames), and zero in the Windy City II
+  capture. The older native-resolution HDR capture also includes RenoDX's output
+  shader, `dbb1e269`; the Windy City II capture does not.
+- The current OptiScaler log records RenoDX selecting linear Rec.709/scRGB and
+  reports HDR active. The installed RenoDX still contains the D3D11-only guard
+  described below.
+- The DLSS source still contains both earlier HDR fixes: linear input without a
+  second gamma decode, and forwarding RenoDX's output shader at lower render
+  scales. They require RenoDX's replacement shaders to be recognised first.
+
+This explains the reported inactive HDR sliders and incorrect brightness with
+Windy City II. HDR compatibility requires adapting RenoDX's shader replacements
+to the mod's tonemapping/output passes and checking their resource and constant
+layouts. A local prototype now replaces the mod's tonemapping, native/SR output
+and sixteen UI variants, preserving the mod's PQ LUT lookup and using the actual
+upstream floating-point scene. Its D3D12 callback guard passed an isolated test.
+The user confirmed working HDR appearance/brightness sliders during release
+preparation. This modified RenoDX build is distributed as an optional preview
+with its upstream license and source patch. Runtime Neural Rendering compatibility
+with this new build remains unverified.
 
 ## OptiScaler and DLSS 5 Neural Rendering
 

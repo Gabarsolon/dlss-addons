@@ -16,6 +16,7 @@
 #include <d3d11shader.h>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -26,6 +27,10 @@
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+#include "headlight_shadows.h"
+#ifdef WDDLSS_DEV
+#include "dev_api.h"
+#endif
 
 using namespace reshade::api;
 
@@ -47,13 +52,43 @@ constexpr uint32_t kSmaaBlendHash = 0x1a091913; // last pass of the spatial SMAA
 constexpr uint32_t kFinalHash = 0xd7160b9a;    // copy of the finished frame to the back buffer
 constexpr uint32_t kDofHash = 0xe5da6ffc;      // depth of field composite
 constexpr uint32_t kDofDownHash = 0xfc0ef966;  // depth of field: downsample of the scene before the blur
+constexpr uint32_t kWindyBloomDownHash = 0x16342df3; // mod bloom extraction, after the DOF composite
+// The Fall of Windy City II (1.3.0) ships its own shaders, so these passes have
+// other hashes there. They are mapped back to the game's own here. Matched by
+// where they sit in the frame and by what they read (captured with the mod); the
+// no-history variant is the one with the same constant buffers as the mod's
+// resolve, not yet seen running.
+struct ModHash
+{
+	uint32_t mod, game;
+};
+constexpr ModHash kWindyCity2[] = {
+	{ 0x7578f72b, kResolveHash }, { 0x04eac8ec, kResolveNoHistoryHash }, { 0x2ec91346, kCopyBackHash },
+	{ 0xe67262a3, kSmaaBlendHash }, { 0xd5cfbbc3, kFinalHash }, { 0x02af6804, kDofHash }, { 0xe7d05e07, kDofDownHash },
+	// SR uses the filtered sampler variant. Without this, HUD draws go into
+	// g_ui but the game's last pass still shows the unresolved low-res frame.
+	{ 0x681fca95, kFinalHash },
+};
+
+uint32_t game_hash(uint32_t hash)
+{
+	for (const ModHash &entry : kWindyCity2)
+		if (entry.mod == hash)
+			return entry.game;
+	return hash;
+}
+
 // The RenoDX HDR add-on replaces the game's full scale output shader with this
 // one (hash of the replacement). Below full scale the game ends with kFinalHash
 // instead, which RenoDX leaves alone, so its HDR output step has to be put there.
 constexpr uint32_t kRenodxFinalHash = 0xdbb1e269;
+// Output shaders built with the local Windy City II RenoDX compatibility port.
+constexpr uint32_t kRenodxRebuiltFinalHash = 0xefaf0372;
+constexpr uint32_t kRenodxWindyFinalHash = 0xb5990d20;
 constexpr uint32_t kUiFlag = 1;                // pseudo hash: shader of the FireUi HUD system
 constexpr uint32_t kProjectsFlag = 2;          // pseudo hash: vertex shader that places world geometry
 constexpr uint32_t kUiMaskFlag = 3;            // pseudo hash: HUD shader that cuts itself by a screen mask
+constexpr uint32_t kGridGradientFlag = 4;      // world grid drawn over the scene by the pause effect
 constexpr UINT kUiConstants = 21;              // registers of the HUD's constant buffer
 
 // Engine render scale: config object found through a global of Disrupt_b64.dll.
@@ -67,6 +102,16 @@ std::unordered_map<uint64_t, uint32_t> g_shaders;
 
 std::wstring g_dir;
 FILE *g_log = nullptr;
+#ifdef WDDLSS_DEV
+FILE *g_trace = nullptr;
+bool g_trace_requested = false;
+std::unordered_map<uint64_t, uint32_t> g_raw_shaders;
+bool g_hdr_capture_armed = false;
+ID3D11Resource *g_hdr_capture_target = nullptr;
+unsigned g_sequence_frames = 0;
+uint64_t g_sequence_ui_frame = ~uint64_t(0);
+FILE *g_sequence_log = nullptr;
+#endif
 
 ID3D11Device *g_device = nullptr;
 NVSDK_NGX_Parameter *g_params = nullptr;
@@ -113,6 +158,7 @@ D3D11_RECT g_ui_scissor = {};
 bool g_failed = false;
 
 bool g_enabled = true;
+bool g_hotkeys_enabled = true;
 int g_jitter_mode = 0;
 float g_sharpness = 0.0f;
 float g_jitter_strength = 1.0f;
@@ -127,10 +173,21 @@ bool g_depth_dirty = true;
 int g_quality = -1; // preset chosen in the add-on, -1: leave the game's
 bool g_quality_applied = false;
 bool g_dof_stable = true, g_dof_bound = false;
+std::atomic_bool g_windy_city2 = false;
+bool g_windy_dof_stable = false; // separate opt-in: accumulation ghosts with this mod
+bool g_windy_lights_stable = true; // accumulate only distant, slow-moving highlights
 ID3D11ComputeShader *g_dof_shader = nullptr;
-ID3D11ShaderResourceView *g_dof_original = nullptr;
-uint64_t g_dof_frame = 0;
-int g_dof_index = 0;
+ID3D11ShaderResourceView *g_dof_original = nullptr, *g_dof_replacement = nullptr;
+struct BlurHistory
+{
+	Texture colour[2], depth[2];
+	UINT width = 0, height = 0;
+	uint64_t frame = 0;
+	int index = 0;
+	bool far_only = false, pause_grid = false;
+	float jitter_x = 0.0f, jitter_y = 0.0f;
+};
+BlurHistory g_dof_history, g_bloom_history;
 Texture g_depth_copy;
 ID3D11ComputeShader *g_depth_shader = nullptr;
 std::unordered_map<uint64_t, uint32_t> g_depth_slots; // shader -> texture slots named after depth
@@ -155,6 +212,7 @@ uint64_t g_frame = 0, g_last_resolve_frame = 0, g_last_eval_frame = 0;
 bool g_resolved = false;  // this frame's resolve has run
 bool g_skip_copy = false; // DLSS wrote the colour target, drop the game's copy back
 bool g_reset = true;
+bool g_pause_grid = false, g_pause_grid_seen = false;
 uint32_t g_jittered_draws = 0, g_last_jittered_draws = 0;
 
 void log_line(const char *format, ...)
@@ -240,7 +298,7 @@ void main(uint3 id : SV_DispatchThreadID)
 // History is dropped where the depth no longer matches (something moved away or
 // in front), clamped to the neighbourhood and given up quickly during motion.
 const char kDofStableSource[] = R"(
-cbuffer Constants : register(b0) { float2 Jitter; float Reset; float Padding; };
+cbuffer Constants : register(b0) { float2 JitterDelta; float Reset; float FarOnly; };
 Texture2D<float4> Source : register(t0);
 Texture2D<float2> Motion : register(t1);
 Texture2D<float4> History : register(t2);
@@ -259,9 +317,13 @@ void main(uint3 id : SV_DispatchThreadID)
 	Target.GetDimensions(size.x, size.y);
 	if (any(id.xy >= uint2(size)))
 		return;
-	const float2 centre = id.xy + 0.5 + Jitter;
+	// History stays in the current frame's jittered pixel grid. Reproject the
+	// previous grid by its jitter difference instead of unjittering only the
+	// blur input while the sharp scene still contains the viewport offset.
+	const float2 centre = id.xy + 0.5;
 	const float4 now = Finite(Source.SampleLevel(Linear, centre / size, 0));
-	const float2 before = id.xy + 0.5 + Motion[id.xy];
+	const float2 motion = Motion[id.xy];
+	const float2 before = centre + motion + JitterDelta;
 	// 1 - depth: 0 for the sky, growing as things get closer
 	const int2 last = int2(size) - 1;
 	const float near = 1.0 - Depth.Load(int3(id.xy, 0));
@@ -280,6 +342,25 @@ void main(uint3 id : SV_DispatchThreadID)
 		was > highest * 1.3 + 0.002 || was < lowest / 1.3 - 0.002)
 	{
 		Target[id.xy] = now;
+		return;
+	}
+	if (FarOnly > 0.5)
+	{
+		// With this game's depth constants, 1-depth < .005 is roughly beyond
+		// 50 metres. Leave nearby geometry and fast-moving pixels untouched.
+		const float speed = length(motion);
+		const float4 history = Finite(History.SampleLevel(Linear, before / size, 0));
+		const float peak = max(max(now.r, max(now.g, now.b)), max(history.r, max(history.g, history.b)));
+		if (near > 0.005 || speed > 0.5 || peak < 0.5)
+		{
+			Target[id.xy] = now;
+			return;
+		}
+		// A subpixel lamp can miss every sample this frame. Clamping history
+		// to that frame's dark neighbourhood would erase the very light being
+		// stabilized. Depth and motion gate this persistence instead.
+		const float weight = lerp(0.15, 0.65, saturate(speed / 0.5));
+		Target[id.xy] = float4(lerp(max(history.rgb, 0.0), max(now.rgb, 0.0), weight), now.a);
 		return;
 	}
 	float3 lo = now.rgb, hi = now.rgb;
@@ -1346,24 +1427,23 @@ uint32_t shader_hash(ID3D11DeviceChild *shader)
 	return hash;
 }
 
-Texture g_dof_history[2], g_dof_near[2];
-UINT g_dof_width = 0, g_dof_height = 0;
-
 void restore_dof(ID3D11DeviceContext *context)
 {
 	if (!g_dof_bound)
 		return;
 	ID3D11ShaderResourceView *current = nullptr;
 	context->PSGetShaderResources(0, 1, &current);
-	if (current == g_dof_history[g_dof_index].srv)
+	if (current == g_dof_replacement)
 		context->PSSetShaderResources(0, 1, &g_dof_original);
 	release(current);
 	release(g_dof_original);
+	g_dof_replacement = nullptr;
 	g_dof_bound = false;
 }
 
-// At the downsample: accumulates its input and binds the result in its place.
-void stabilize_dof(ID3D11DeviceContext *context)
+// Each blur input owns its history: the bloom extractor reads a different,
+// post-DOF colour image and must never re-use the DOF history from this frame.
+void stabilize_blur_input(ID3D11DeviceContext *context, BlurHistory &history, bool far_only)
 {
 	ID3D11ShaderResourceView *source = nullptr;
 	context->PSGetShaderResources(0, 1, &source);
@@ -1384,33 +1464,41 @@ void stabilize_dof(ID3D11DeviceContext *context)
 		source->Release();
 		return;
 	}
-	bool reset = g_frame > g_dof_frame + 1 || g_reset;
-	if (g_dof_width != g_width || g_dof_height != g_height)
+	bool reset = g_frame > history.frame + 1 || g_reset || history.far_only != far_only ||
+		history.pause_grid != g_pause_grid;
+	history.far_only = far_only;
+	history.pause_grid = g_pause_grid;
+	if (history.width != g_width || history.height != g_height)
 	{
-		if (!create_texture(g_dof_history[0], DXGI_FORMAT_R16G16B16A16_FLOAT, g_width, g_height) ||
-			!create_texture(g_dof_history[1], DXGI_FORMAT_R16G16B16A16_FLOAT, g_width, g_height) ||
-			!create_texture(g_dof_near[0], DXGI_FORMAT_R32_FLOAT, g_width, g_height) ||
-			!create_texture(g_dof_near[1], DXGI_FORMAT_R32_FLOAT, g_width, g_height))
+		if (!create_texture(history.colour[0], DXGI_FORMAT_R16G16B16A16_FLOAT, g_width, g_height) ||
+			!create_texture(history.colour[1], DXGI_FORMAT_R16G16B16A16_FLOAT, g_width, g_height) ||
+			!create_texture(history.depth[0], DXGI_FORMAT_R32_FLOAT, g_width, g_height) ||
+			!create_texture(history.depth[1], DXGI_FORMAT_R32_FLOAT, g_width, g_height))
 		{
 			source->Release();
 			context1->Release();
 			return;
 		}
-		g_dof_width = g_width;
-		g_dof_height = g_height;
+		history.width = g_width;
+		history.height = g_height;
 		reset = true;
 	}
-	g_dof_frame = g_frame;
-	g_dof_index ^= 1;
+	history.frame = g_frame;
+	history.index ^= 1;
 
 	ID3DDeviceContextState *previous = nullptr;
 	context1->SwapDeviceContextState(g_clean_state, &previous);
 	context1->ClearState();
-	const float values[4] = { g_jitter_x, g_jitter_y, reset ? 1.0f : 0.0f, 0 };
+	// DLAA's colour has already been resolved; SR's scene is still jittered.
+	const float jitter_x = g_upscaling ? g_jitter_x : 0.0f;
+	const float jitter_y = g_upscaling ? g_jitter_y : 0.0f;
+	const float values[4] = { history.jitter_x - jitter_x, history.jitter_y - jitter_y,
+		reset ? 1.0f : 0.0f, far_only ? 1.0f : 0.0f };
+	history.jitter_x = jitter_x; history.jitter_y = jitter_y;
 	context1->UpdateSubresource(g_sharpen_constants, 0, nullptr, values, 0, 0);
-	ID3D11ShaderResourceView *const inputs[5] = { source, g_motion.srv, g_dof_history[g_dof_index ^ 1].srv,
-		g_depth.srv, g_dof_near[g_dof_index ^ 1].srv };
-	ID3D11UnorderedAccessView *const outputs[2] = { g_dof_history[g_dof_index].uav, g_dof_near[g_dof_index].uav };
+	ID3D11ShaderResourceView *const inputs[5] = { source, g_motion.srv, history.colour[history.index ^ 1].srv,
+		g_depth.srv, history.depth[history.index ^ 1].srv };
+	ID3D11UnorderedAccessView *const outputs[2] = { history.colour[history.index].uav, history.depth[history.index].uav };
 	context1->CSSetShader(g_dof_shader, nullptr, 0);
 	context1->CSSetConstantBuffers(0, 1, &g_sharpen_constants);
 	context1->CSSetSamplers(0, 1, &g_linear);
@@ -1422,19 +1510,14 @@ void stabilize_dof(ID3D11DeviceContext *context)
 	release(previous);
 	context1->Release();
 
-	context->PSSetShaderResources(0, 1, &g_dof_history[g_dof_index].srv);
+	g_dof_replacement = history.colour[history.index].srv;
+	context->PSSetShaderResources(0, 1, &g_dof_replacement);
 	g_dof_original = source; // keeps the reference
 	g_dof_bound = true;
 }
 
-bool handle_draw(command_list *cmd_list)
+void restore_draw_state(ID3D11DeviceContext *context)
 {
-	if (!is_d3d11(cmd_list->get_device()))
-		return false;
-	auto *context = reinterpret_cast<ID3D11DeviceContext *>(cmd_list->get_native());
-	if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
-		return false;
-
 	if (g_restore_srv != nullptr)
 	{
 		ID3D11ShaderResourceView *current = nullptr;
@@ -1468,6 +1551,316 @@ bool handle_draw(command_list *cmd_list)
 		release(g_restore_ps);
 	}
 
+}
+
+#ifdef WDDLSS_DEV
+// Private diagnostic readbacks, never part of the single-file release.
+bool capture_resource(ID3D11DeviceContext *context, ID3D11Resource *resource, const wchar_t *name,
+	const wchar_t *folder = L"wddlss-hdr-capture")
+{
+	if (!resource || !g_device) return false;
+	const std::wstring dir = g_dir + L"\\" + folder;
+	CreateDirectoryW(dir.c_str(), nullptr);
+	D3D11_RESOURCE_DIMENSION dimension;
+	resource->GetType(&dimension);
+	ID3D11Resource *staging = nullptr;
+	UINT width = 0, height = 0, depth = 1;
+	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+	if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+	{
+		D3D11_TEXTURE2D_DESC desc;
+		static_cast<ID3D11Texture2D *>(resource)->GetDesc(&desc);
+		if (desc.SampleDesc.Count != 1 || desc.ArraySize != 1) return false;
+		width = desc.Width; height = desc.Height; format = desc.Format;
+		desc.MipLevels = 1; desc.BindFlags = desc.MiscFlags = 0;
+		desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ID3D11Texture2D *texture = nullptr;
+		if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &texture))) return false;
+		staging = texture;
+	}
+	else if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D)
+	{
+		D3D11_TEXTURE3D_DESC desc;
+		static_cast<ID3D11Texture3D *>(resource)->GetDesc(&desc);
+		width = desc.Width; height = desc.Height; depth = desc.Depth; format = desc.Format;
+		desc.MipLevels = 1; desc.BindFlags = desc.MiscFlags = 0;
+		desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ID3D11Texture3D *texture = nullptr;
+		if (FAILED(g_device->CreateTexture3D(&desc, nullptr, &texture))) return false;
+		staging = texture;
+	}
+	if (!staging) return false;
+	UINT bytes = 4;
+	if (format >= DXGI_FORMAT_R32G32B32A32_TYPELESS && format <= DXGI_FORMAT_R32G32B32A32_SINT) bytes = 16;
+	else if (format >= DXGI_FORMAT_R16G16B16A16_TYPELESS && format <= DXGI_FORMAT_R16G16B16A16_SINT) bytes = 8;
+	else if (format != DXGI_FORMAT_R8G8B8A8_TYPELESS && format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+		format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && format != DXGI_FORMAT_B8G8R8A8_TYPELESS &&
+		format != DXGI_FORMAT_B8G8R8A8_UNORM && format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB &&
+		format != DXGI_FORMAT_R32_FLOAT && format != DXGI_FORMAT_R16G16_FLOAT &&
+		format != DXGI_FORMAT_R10G10B10A2_UNORM && format != DXGI_FORMAT_R11G11B10_FLOAT)
+	{
+		log_line("HDR readback unsupported format %u", format);
+		staging->Release();
+		return false;
+	}
+	context->CopySubresourceRegion(staging, 0, 0, 0, 0, resource, 0, nullptr);
+	D3D11_MAPPED_SUBRESOURCE mapped = {};
+	bool saved = false;
+	if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)))
+	{
+		if (FILE *file = _wfopen((dir + L"\\" + name + L".bin").c_str(), L"wb"))
+		{
+			const uint32_t header[] = { 0x57444831, width, height, depth, static_cast<uint32_t>(format) };
+			saved = fwrite(header, sizeof(header), 1, file) == 1;
+			for (UINT z = 0; z < depth; ++z)
+				for (UINT y = 0; y < height; ++y)
+					saved = (fwrite(static_cast<uint8_t *>(mapped.pData) + z * mapped.DepthPitch +
+						y * mapped.RowPitch, bytes, width, file) == width) && saved;
+			fclose(file);
+		}
+		context->Unmap(staging, 0);
+	}
+	staging->Release();
+	log_line("HDR readback %ls %ux%ux%u format=%u saved=%d", name, width, height, depth, format, saved);
+	return saved;
+}
+
+void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
+{
+	if (!g_sequence_frames || !g_enabled || g_failed || !g_device) return;
+	const unsigned index = 4 - g_sequence_frames;
+	const auto save = [&](ID3D11Resource *resource, const wchar_t *stage) {
+		wchar_t name[96];
+		swprintf_s(name, L"frame-%02u-%ls", index, stage);
+		capture_resource(context, resource, name, L"wddlss-sequence-capture");
+	};
+	if (hash == kCopyBackHash && g_skip_copy)
+	{
+		ID3D11Resource *target = bound_target(context);
+		save(target, L"after-resolve");
+		release(target);
+	}
+	if (hash == kDofDownHash)
+	{
+		ID3D11ShaderResourceView *srv = nullptr;
+		ID3D11Resource *source = nullptr;
+		context->PSGetShaderResources(0, 1, &srv);
+		if (srv) srv->GetResource(&source);
+		save(source, L"before-dof");
+		release(source); release(srv);
+	}
+	if (hash == kWindyBloomDownHash)
+	{
+		ID3D11ShaderResourceView *srv = nullptr;
+		ID3D11Resource *source = nullptr;
+		context->PSGetShaderResources(0, 1, &srv);
+		if (srv) srv->GetResource(&source);
+		save(source, L"bloom-source");
+		release(source); release(srv);
+	}
+	if (hash == kResolveHash || hash == kResolveNoHistoryHash)
+	{
+		// Preserve the actual engine reprojection constants, including frozen
+		// current/previous camera matrices, rather than inferring pause from draws.
+		for (UINT slot = 0; slot < 2; ++slot)
+		{
+			ID3D11Buffer *source = nullptr;
+			context->PSGetConstantBuffers(slot, 1, &source);
+			if (!source) continue;
+			D3D11_BUFFER_DESC desc;
+			source->GetDesc(&desc);
+			desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = desc.MiscFlags = 0;
+			desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			ID3D11Buffer *staging = nullptr;
+			if (SUCCEEDED(g_device->CreateBuffer(&desc, nullptr, &staging)))
+			{
+				context->CopyResource(staging, source);
+				D3D11_MAPPED_SUBRESOURCE mapped;
+				if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)))
+				{
+					wchar_t name[96];
+					swprintf_s(name, L"\\wddlss-sequence-capture\\frame-%02u-resolve-cb%u.bin", index, slot);
+					if (FILE *file = _wfopen((g_dir + name).c_str(), L"wb"))
+					{
+						fwrite(mapped.pData, desc.ByteWidth, 1, file);
+						fclose(file);
+					}
+					context->Unmap(staging, 0);
+				}
+			}
+			release(staging); release(source);
+		}
+	}
+	if (ui && g_sequence_ui_frame != g_frame)
+	{
+		g_sequence_ui_frame = g_frame;
+		ID3D11Resource *target = bound_target(context);
+		save(target, L"before-ui");
+		save(g_motion.resource, L"motion");
+		save(g_depth.resource, L"depth");
+		if (g_dof_history.frame == g_frame) save(g_dof_history.colour[g_dof_history.index].resource, L"dof-input");
+		if (g_bloom_history.frame == g_frame) save(g_bloom_history.colour[g_bloom_history.index].resource, L"bloom-input");
+		release(target);
+	}
+	if (hash == kFinalHash)
+	{
+		save(g_output.resource, L"dlss-output");
+		save(g_final.resource, L"post-sharpen");
+		ID3D11Resource *source = nullptr;
+		ID3D11ShaderResourceView *srv = nullptr;
+		context->PSGetShaderResources(0, 1, &srv);
+		if (srv) srv->GetResource(&source);
+		save(g_composed && g_ui ? g_ui : source, L"menu");
+		if (g_sequence_log)
+		{
+			fprintf(g_sequence_log, "frame=%u game-frame=%llu size=%ux%u output=%ux%u SR=%d HDR=%d inputs=%d jitter=(%.6f,%.6f) jittered=%u\n",
+				index, g_frame, g_width, g_height, g_out_width, g_out_height, g_upscaling,
+				g_hdr_frames, g_inputs_frame == g_frame, g_jitter_x, g_jitter_y, g_jittered_draws);
+			fflush(g_sequence_log);
+		}
+		release(source); release(srv);
+		if (--g_sequence_frames == 0)
+		{
+			if (g_sequence_log) fclose(g_sequence_log);
+			g_sequence_log = nullptr;
+			log_line("Four-frame image sequence complete: wddlss-sequence-capture");
+		}
+	}
+}
+
+void capture_hdr_pass(ID3D11DeviceContext *context, ID3D11PixelShader *shader)
+{
+	if (g_hdr_capture_target)
+	{
+		capture_resource(context, g_hdr_capture_target, L"tonemap-output");
+		release(g_hdr_capture_target);
+		log_line("HDR input/LUT/output capture complete: wddlss-hdr-capture");
+	}
+	if (!g_hdr_capture_armed && !g_sequence_frames) return;
+	{
+		const std::lock_guard<std::mutex> lock(g_shader_mutex);
+		const auto entry = g_raw_shaders.find(reinterpret_cast<uint64_t>(shader));
+		if (entry == g_raw_shaders.end() || (entry->second != 0x8c850611 && entry->second != 0x7e7c3f8a)) return;
+	}
+	if (g_sequence_frames)
+	{
+		ID3D11ShaderResourceView *srv = nullptr;
+		ID3D11Resource *source = nullptr;
+		context->PSGetShaderResources(0, 1, &srv);
+		if (srv) srv->GetResource(&source);
+		wchar_t name[96];
+		swprintf_s(name, L"frame-%02u-bloom", 4 - g_sequence_frames);
+		capture_resource(context, source, name, L"wddlss-sequence-capture");
+		release(source); release(srv);
+	}
+	if (!g_hdr_capture_armed) return;
+	g_hdr_capture_armed = false;
+	ID3D11ShaderResourceView *views[5] = {};
+	context->PSGetShaderResources(0, 5, views);
+	const wchar_t *names[] = { L"bloom", L"mask", L"scene-hdr", L"lut", L"exposure" };
+	for (UINT i = 0; i < 5; ++i)
+	{
+		ID3D11Resource *resource = nullptr;
+		if (views[i])
+		{
+			views[i]->GetResource(&resource);
+			D3D11_SHADER_RESOURCE_VIEW_DESC view;
+			views[i]->GetDesc(&view);
+			log_line("HDR input t%u view format=%u", i, view.Format);
+		}
+		capture_resource(context, resource, names[i]);
+		release(resource);
+		release(views[i]);
+	}
+	ID3D11Buffer *constants = nullptr, *staging = nullptr;
+	context->PSGetConstantBuffers(0, 1, &constants);
+	if (constants)
+	{
+		D3D11_BUFFER_DESC desc; constants->GetDesc(&desc);
+		desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = desc.MiscFlags = 0;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		if (SUCCEEDED(g_device->CreateBuffer(&desc, nullptr, &staging)))
+		{
+			context->CopyResource(staging, constants);
+			D3D11_MAPPED_SUBRESOURCE mapped = {};
+			if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped)))
+			{
+				if (FILE *file = _wfopen((g_dir + L"\\wddlss-hdr-capture\\constants.bin").c_str(), L"wb"))
+				{
+					fwrite(mapped.pData, 1, desc.ByteWidth, file);
+					fclose(file);
+				}
+				context->Unmap(staging, 0);
+			}
+		}
+	}
+	release(staging); release(constants);
+	ID3D11RenderTargetView *rtv = nullptr;
+	context->OMGetRenderTargets(1, &rtv, nullptr);
+	if (rtv)
+	{
+		D3D11_RENDER_TARGET_VIEW_DESC view;
+		rtv->GetDesc(&view);
+		log_line("HDR tonemap output view format=%u", view.Format);
+	}
+	release(rtv);
+	g_hdr_capture_target = bound_target(context);
+}
+
+void trace_draw(ID3D11DeviceContext *context, uint32_t hash, uint32_t vertex_hash, bool ui)
+{
+	if (!g_trace || (!g_resolved && !ui)) return;
+	ID3D11PixelShader *ps = nullptr;
+	ID3D11VertexShader *vs = nullptr;
+	ID3D11RenderTargetView *rtv = nullptr;
+	ID3D11ShaderResourceView *srv = nullptr;
+	context->PSGetShader(&ps, nullptr, nullptr);
+	context->VSGetShader(&vs, nullptr, nullptr);
+	context->OMGetRenderTargets(1, &rtv, nullptr);
+	context->PSGetShaderResources(0, 1, &srv);
+	uint32_t raw_ps = 0, raw_vs = 0;
+	{
+		const std::lock_guard<std::mutex> lock(g_shader_mutex);
+		const auto p = g_raw_shaders.find(reinterpret_cast<uint64_t>(ps));
+		const auto v = g_raw_shaders.find(reinterpret_cast<uint64_t>(vs));
+		if (p != g_raw_shaders.end()) raw_ps = p->second;
+		if (v != g_raw_shaders.end()) raw_vs = v->second;
+	}
+	D3D11_VIEWPORT vp = {}; UINT count = 1;
+	context->RSGetViewports(&count, &vp);
+	fprintf(g_trace, "ps=%08x/%08x vs=%08x/%08x ui=%d composed=%d inputs=%d viewport=%.0fx%.0f",
+		raw_ps, hash, raw_vs, vertex_hash, ui, g_composed, g_inputs_frame == g_frame, vp.Width, vp.Height);
+	const auto describe = [](const char *name, ID3D11View *view) {
+		if (!view) return;
+		ID3D11Resource *resource = nullptr;
+		view->GetResource(&resource);
+		ID3D11Texture2D *texture = nullptr;
+		if (SUCCEEDED(resource->QueryInterface(&texture)))
+		{
+			D3D11_TEXTURE2D_DESC desc;
+			texture->GetDesc(&desc);
+			fprintf(g_trace, " %s=%p:%ux%u/fmt%u", name, resource, desc.Width, desc.Height, desc.Format);
+			texture->Release();
+		}
+		resource->Release();
+	};
+	describe("rt0", rtv);
+	describe("t0", srv);
+	fputc('\n', g_trace);
+	release(ps); release(vs); release(rtv); release(srv);
+}
+#endif
+
+bool handle_draw(command_list *cmd_list)
+{
+	if (!is_d3d11(cmd_list->get_device()))
+		return false;
+	auto *context = reinterpret_cast<ID3D11DeviceContext *>(cmd_list->get_native());
+	if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+		return false;
+
+	restore_draw_state(context);
+
 	ID3D11PixelShader *ps = nullptr;
 	ID3D11VertexShader *vs = nullptr;
 	context->PSGetShader(&ps, nullptr, nullptr);
@@ -1476,6 +1869,13 @@ bool handle_draw(command_list *cmd_list)
 	const uint32_t hash = shader_hash(ps);
 	const uint32_t vertex_hash = shader_hash(vs);
 	const bool ui = hash == kUiFlag || hash == kUiMaskFlag || vertex_hash == kUiFlag;
+	if (hash == kGridGradientFlag && g_resolved)
+		g_pause_grid_seen = true;
+#ifdef WDDLSS_DEV
+	capture_hdr_pass(context, bound_ps);
+	capture_sequence(context, hash, ui);
+	trace_draw(context, hash, vertex_hash, ui);
+#endif
 
 	const bool scene = apply_viewport(context, vertex_hash != kProjectsFlag, ui);
 	apply_mip_bias(context, scene);
@@ -1512,9 +1912,15 @@ bool handle_draw(command_list *cmd_list)
 		g_swapped_ps = g_hdr_final;
 		context->PSSetShader(g_hdr_final, nullptr, 0);
 	}
-	if (hash == kDofDownHash && g_dof_stable && g_enabled && !g_failed && g_upscaling && !g_composed &&
+	const bool stable_dof = g_windy_city2.load(std::memory_order_relaxed) ? g_windy_dof_stable : g_dof_stable;
+	const bool stable_lights = g_windy_city2.load(std::memory_order_relaxed) && g_windy_lights_stable;
+	if (hash == kDofDownHash && g_dof && ((stable_dof && g_upscaling) || stable_lights) &&
+		g_enabled && !g_failed && !g_composed &&
 		g_inputs_frame == g_frame)
-		stabilize_dof(context);
+		stabilize_blur_input(context, g_dof_history, !(stable_dof && g_upscaling));
+	if (hash == kWindyBloomDownHash && stable_lights && g_enabled && !g_failed && !g_composed &&
+		g_inputs_frame == g_frame)
+		stabilize_blur_input(context, g_bloom_history, true);
 	if (hash == kDofHash && !g_dof)
 		return pass_through(context, 0);
 
@@ -1653,23 +2059,44 @@ void on_init_pipeline(device *device, pipeline_layout, uint32_t count, const pip
 		uint32_t hash = 2166136261u;
 		for (size_t k = 0; k < desc->code_size; ++k)
 			hash = (hash ^ bytes[k]) * 16777619u;
-
-		if (pixel && hash == kRenodxFinalHash)
+#ifdef WDDLSS_DEV
 		{
+			const std::lock_guard<std::mutex> lock(g_shader_mutex);
+			g_raw_shaders[handle.handle] = hash;
+		}
+#endif
+		if (pixel)
+		{
+			const uint32_t mapped = game_hash(hash);
+			if (mapped != hash)
+				g_windy_city2.store(true, std::memory_order_relaxed);
+			hash = mapped;
+		}
+
+		if (pixel && (hash == kRenodxFinalHash || hash == kRenodxRebuiltFinalHash || hash == kRenodxWindyFinalHash))
+		{
+			const bool windy_final = hash == kRenodxWindyFinalHash;
 			release(g_hdr_final);
 			g_hdr_final = reinterpret_cast<ID3D11PixelShader *>(handle.handle);
 			g_hdr_final->AddRef();
 			log_line("RenoDX output shader found");
-			continue;
+			if (!windy_final)
+				continue;
+			// This replacement also runs in SR: retain the final-pass role so
+			// the game samples our display-size scene/HUD target.
+			hash = kFinalHash;
 		}
 		if (!pixel || (hash != kResolveHash && hash != kResolveNoHistoryHash && hash != kCopyBackHash &&
-			hash != kSmaaBlendHash && hash != kFinalHash && hash != kDofHash && hash != kDofDownHash))
+			hash != kSmaaBlendHash && hash != kFinalHash && hash != kDofHash && hash != kDofDownHash &&
+			hash != kWindyBloomDownHash))
 		{
 			// The HUD shaders name their constant buffer in the reflection data.
 			const std::string_view code(reinterpret_cast<const char *>(bytes), desc->code_size);
 			if (code.find("FireUiPrimitive") != std::string_view::npos)
 				hash = pixel && code.find("_PostFxMaskViewportSize") != std::string_view::npos &&
 					code.find("PostFxMaskTexture") != std::string_view::npos ? kUiMaskFlag : kUiFlag;
+			else if (pixel && code.find("GridGradient") != std::string_view::npos)
+				hash = kGridGradientFlag;
 			else if (!pixel && uses_projection(bytes, desc->code_size))
 				hash = kProjectsFlag;
 			else
@@ -1685,6 +2112,9 @@ void on_destroy_pipeline(device *, pipeline handle)
 	const std::lock_guard<std::mutex> lock(g_shader_mutex);
 	g_shaders.erase(handle.handle);
 	g_depth_slots.erase(handle.handle);
+#ifdef WDDLSS_DEV
+	g_raw_shaders.erase(handle.handle);
+#endif
 }
 
 float halton(uint32_t index, uint32_t base)
@@ -1701,11 +2131,14 @@ float halton(uint32_t index, uint32_t base)
 void save_settings()
 {
 	reshade::set_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
+	reshade::set_config_value(nullptr, "WDDLSS", "HotkeysEnabled", g_hotkeys_enabled);
 	reshade::set_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
 	reshade::set_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
 	reshade::set_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
 	reshade::set_config_value(nullptr, "WDDLSS", "DepthOfField", g_dof);
 	reshade::set_config_value(nullptr, "WDDLSS", "StableDepthOfField", g_dof_stable);
+	reshade::set_config_value(nullptr, "WDDLSS", "WindyCityStableDepthOfField", g_windy_dof_stable);
+	reshade::set_config_value(nullptr, "WDDLSS", "WindyCityStableDistantLights", g_windy_lights_stable);
 	reshade::set_config_value(nullptr, "WDDLSS", "Quality", g_quality);
 	reshade::set_config_value(nullptr, "WDDLSS", "MipOffset", g_mip_offset);
 	reshade::set_config_value(nullptr, "WDDLSS", "JitterStrength", g_jitter_strength);
@@ -1734,6 +2167,43 @@ void on_present(effect_runtime *runtime)
 	const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
 
 	++g_frame;
+#ifdef WDDLSS_DEV
+	static bool f10_down = false;
+	const bool f10 = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+	const bool capture_key = g_hotkeys_enabled && f10 && !f10_down;
+	const std::wstring sequence_request = g_dir + L"\\wddlss_capture_sequence";
+	if ((GetFileAttributesW(sequence_request.c_str()) != INVALID_FILE_ATTRIBUTES ||
+		capture_key || g_trace_requested) && !g_sequence_frames)
+	{
+		DeleteFileW(sequence_request.c_str());
+		g_sequence_frames = 4;
+		CreateDirectoryW((g_dir + L"\\wddlss-sequence-capture").c_str(), nullptr);
+		g_sequence_log = _wfopen((g_dir + L"\\wddlss-sequence-capture\\frames.txt").c_str(), L"w");
+		log_line("Four-frame image/resolve-constant capture armed");
+	}
+	const std::wstring hdr_request = g_dir + L"\\wddlss_capture_hdr";
+	if (GetFileAttributesW(hdr_request.c_str()) != INVALID_FILE_ATTRIBUTES)
+	{
+		DeleteFileW(hdr_request.c_str());
+		g_hdr_capture_armed = true;
+		log_line("HDR source/LUT readback armed");
+	}
+	if (g_trace) { fclose(g_trace); g_trace = nullptr; log_line("SR frame trace saved: wddlss-trace.log"); }
+	const std::wstring request = g_dir + L"\\wddlss_trace";
+	const bool requested = GetFileAttributesW(request.c_str()) != INVALID_FILE_ATTRIBUTES;
+	// Trigger files wait for SR gameplay instead of capturing the title screen.
+	// F10/the overlay can also capture menus.
+	if (capture_key || g_trace_requested ||
+		(requested && g_upscaling && g_frame <= g_last_resolve_frame + 1))
+	{
+		g_trace_requested = false;
+		if (requested) DeleteFileW(request.c_str());
+		g_trace = _wfopen((g_dir + L"\\wddlss-trace.log").c_str(), L"w");
+		if (g_trace) fprintf(g_trace, "core built %s %s; frame=%llu; render=%ux%u output=%ux%u HDR=%d\n",
+			__DATE__, __TIME__, g_frame, g_width, g_height, g_out_width, g_out_height, g_hdr_frames);
+	}
+	f10_down = f10;
+#endif
 	// The game only keeps the scale when it saves its own settings, so the preset
 	// is written again once the engine's settings object exists and a scene runs.
 	if (!g_quality_applied && g_quality >= 0 && g_quality < kQualities && g_frame <= g_last_resolve_frame + 1)
@@ -1744,12 +2214,12 @@ void on_present(effect_runtime *runtime)
 			g_reset = true;
 			log_line("restored render scale factor %.3f", *factor);
 		}
-	if (f8 && !f8_down)
+	if (g_hotkeys_enabled && f8 && !f8_down)
 	{
 		set_enabled(!g_enabled);
 		save_settings();
 	}
-	if (f9 && !f9_down)
+	if (g_hotkeys_enabled && f9 && !f9_down)
 	{
 		set_jitter_mode((g_jitter_mode + 1) % kJitterModes);
 		save_settings();
@@ -1761,6 +2231,18 @@ void on_present(effect_runtime *runtime)
 	runtime->get_screenshot_width_and_height(&width, &height);
 	g_screen_width = width;
 	g_screen_height = height;
+	// The pause menu draws its world grid after the temporal resolve against
+	// the scene depth. Cycling scene jitter under that late, unresolved effect
+	// makes its depth tests shimmer. Keep DLSS running with zero jitter while
+	// the effect is present, and reset history at both transitions.
+	if (g_pause_grid != g_pause_grid_seen)
+	{
+		g_pause_grid = g_pause_grid_seen;
+		g_reset = true;
+		log_line("pause grid background %s; %s jitter", g_pause_grid ? "on" : "off",
+			g_pause_grid ? "stationary" : "normal");
+	}
+	g_pause_grid_seen = false;
 
 	// Offset for the next frame, in render pixels, y down. Upscaling needs more
 	// phases, by the square of the scale.
@@ -1770,7 +2252,7 @@ void on_present(effect_runtime *runtime)
 	g_jitter_y = halton(g_phase, 3) - 0.5f;
 	if (g_jitter_mode == 1 || g_jitter_mode == 3) g_jitter_x = -g_jitter_x;
 	if (g_jitter_mode == 2 || g_jitter_mode == 3) g_jitter_y = -g_jitter_y;
-	if (g_jitter_mode == 4) g_jitter_x = g_jitter_y = 0.0f;
+	if (g_jitter_mode == 4 || g_pause_grid) g_jitter_x = g_jitter_y = 0.0f;
 	g_jitter_x *= g_jitter_strength;
 	g_jitter_y *= g_jitter_strength;
 
@@ -1785,6 +2267,11 @@ void on_present(effect_runtime *runtime)
 
 void draw_settings(effect_runtime *)
 {
+	static auto headlights = headlight_shadows::inspect(g_dir);
+#ifdef WDDLSS_DEV
+	ImGui::Text("Core built %s %s", __DATE__, __TIME__);
+	if (ImGui::Button("Capture trace and four image frames (F10)")) g_trace_requested = true;
+#endif
 	bool enabled = g_enabled;
 	if (ImGui::Checkbox("DLSS (F8), off = game anti-aliasing and stretch", &enabled))
 	{
@@ -1823,12 +2310,37 @@ void draw_settings(effect_runtime *)
 		save_settings();
 	if (ImGui::Checkbox("Depth of field", &g_dof))
 		save_settings();
-	if (ImGui::Checkbox("Stable depth of field (upscaling)", &g_dof_stable))
+	const bool windy_city2 = g_windy_city2.load(std::memory_order_relaxed);
+	bool &stable_dof = windy_city2 ? g_windy_dof_stable : g_dof_stable;
+	if (ImGui::Checkbox("Stable depth of field (upscaling)", &stable_dof))
 		save_settings();
+	if (windy_city2)
+		ImGui::TextDisabled("Off by default with Windy City II to avoid ghosting.");
+	if (windy_city2 && ImGui::Checkbox("Stabilize distant lights", &g_windy_lights_stable))
+		save_settings();
+	if (headlights.available)
+	{
+		bool shadows = headlights.enabled;
+		if (ImGui::Checkbox("Car headlight shadows (Windy City II)", &shadows))
+		{
+			headlights = headlight_shadows::set(g_dir, shadows);
+			log_line("Windy City headlight shadows: %s, %s", headlights.enabled ? "on" : "off",
+				headlights.message.empty() ? "applies next game launch" : headlights.message.c_str());
+		}
+		ImGui::TextDisabled("Changes apply at the next game launch.");
+	}
+	if (!headlights.message.empty()) ImGui::TextWrapped("%s", headlights.message.c_str());
 	if (ImGui::Checkbox("Depth correction", &g_fix_depth))
 		save_settings();
 	if (ImGui::SliderFloat("Sharpness", &g_sharpness, 0.0f, 1.0f, "%.2f"))
 		save_settings();
+	if (ImGui::Checkbox("Enable hotkeys", &g_hotkeys_enabled))
+	{
+		save_settings();
+		log_line("hotkeys %s", g_hotkeys_enabled ? "enabled" : "disabled");
+	}
+	if (!g_hotkeys_enabled)
+		ImGui::TextDisabled("Keyboard shortcuts are off. Overlay controls remain available.");
 
 	ImGui::Separator();
 	if (g_frame > g_last_resolve_frame + 5)
@@ -1842,10 +2354,16 @@ void draw_settings(effect_runtime *)
 	}
 }
 
-void on_destroy_device(device *device)
+void shutdown()
 {
-	if (g_device == nullptr || reinterpret_cast<ID3D11Device *>(device->get_native()) != g_device)
-		return;
+	if (g_device != nullptr)
+	{
+		ID3D11DeviceContext *context = nullptr;
+		g_device->GetImmediateContext(&context);
+		restore_draw_state(context);
+		release_bias(context);
+		context->Release();
+	}
 	if (g_feature != nullptr)
 		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
 	g_feature = nullptr;
@@ -1869,12 +2387,14 @@ void on_destroy_device(device *device)
 	release(g_depth_copy);
 	release(g_depth_shader);
 	release(g_dof_shader);
-	release(g_dof_history[0]);
-	release(g_dof_history[1]);
-	release(g_dof_near[0]);
-	release(g_dof_near[1]);
+	for (auto *history : { &g_dof_history, &g_bloom_history })
+	{
+		release(history->colour[0]); release(history->colour[1]);
+		release(history->depth[0]); release(history->depth[1]);
+		*history = {};
+	}
 	release(g_dof_original);
-	g_dof_width = g_dof_height = 0;
+	g_dof_replacement = nullptr;
 	for (const Swapped &entry : g_swapped)
 		entry.original->Release();
 	g_swapped.clear();
@@ -1904,8 +2424,34 @@ void on_destroy_device(device *device)
 	g_failed = false;
 }
 
+
+void on_destroy_device(device *device)
+{
+	if (g_device != nullptr && reinterpret_cast<ID3D11Device *>(device->get_native()) == g_device)
+		shutdown();
 }
 
+void load_settings()
+{
+	reshade::get_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
+	reshade::get_config_value(nullptr, "WDDLSS", "HotkeysEnabled", g_hotkeys_enabled);
+	reshade::get_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
+	reshade::get_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
+	reshade::get_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
+	reshade::get_config_value(nullptr, "WDDLSS", "DepthOfField", g_dof);
+	reshade::get_config_value(nullptr, "WDDLSS", "StableDepthOfField", g_dof_stable);
+	reshade::get_config_value(nullptr, "WDDLSS", "WindyCityStableDepthOfField", g_windy_dof_stable);
+	reshade::get_config_value(nullptr, "WDDLSS", "WindyCityStableDistantLights", g_windy_lights_stable);
+	reshade::get_config_value(nullptr, "WDDLSS", "Quality", g_quality);
+	reshade::get_config_value(nullptr, "WDDLSS", "MipOffset", g_mip_offset);
+	reshade::get_config_value(nullptr, "WDDLSS", "JitterStrength", g_jitter_strength);
+	if (g_jitter_mode < 0 || g_jitter_mode >= kJitterModes)
+		g_jitter_mode = 0;
+}
+
+}
+
+#ifndef WDDLSS_DEV
 extern "C" __declspec(dllexport) const char *NAME = "Watch Dogs DLSS";
 extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA and DLSS upscaling in place of Temporal SMAA. F8 on/off, F9 jitter mode.";
 
@@ -1922,17 +2468,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 		g_dir.resize(g_dir.find_last_of(L'\\'));
 		g_log = _wfopen((g_dir + L"\\wddlss.log").c_str(), L"w");
 
-		reshade::get_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
-		reshade::get_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
-		reshade::get_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
-		reshade::get_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
-		reshade::get_config_value(nullptr, "WDDLSS", "DepthOfField", g_dof);
-		reshade::get_config_value(nullptr, "WDDLSS", "StableDepthOfField", g_dof_stable);
-		reshade::get_config_value(nullptr, "WDDLSS", "Quality", g_quality);
-		reshade::get_config_value(nullptr, "WDDLSS", "MipOffset", g_mip_offset);
-		reshade::get_config_value(nullptr, "WDDLSS", "JitterStrength", g_jitter_strength);
-		if (g_jitter_mode < 0 || g_jitter_mode >= kJitterModes)
-			g_jitter_mode = 0;
+		load_settings();
 
 		reshade::register_overlay("Watch Dogs DLAA", draw_settings);
 		reshade::register_event<reshade::addon_event::init_pipeline>(on_init_pipeline);
@@ -1952,3 +2488,48 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 	}
 	return TRUE;
 }
+
+#else
+namespace {
+bool dev_start(const wddev::Host *host)
+{
+	if (!host || !host->owner || !host->reshade || !host->dir || !host->imgui)
+		return false;
+	reshade::internal::get_current_module_handle(host->owner);
+	reshade::internal::get_reshade_module_handle(host->reshade);
+	imgui_function_table_instance() = host->imgui;
+	g_dir = host->dir;
+	g_log = _wfopen((g_dir + L"\\wddlss.log").c_str(), L"a");
+	load_settings();
+	log_line("development core built %s %s", __DATE__, __TIME__);
+	return true;
+}
+void dev_stop()
+{
+	if (g_sequence_log) fclose(g_sequence_log);
+	g_sequence_log = nullptr;
+	release(g_hdr_capture_target);
+	if (g_trace) fclose(g_trace);
+	g_trace = nullptr;
+	shutdown();
+	{
+		const std::lock_guard<std::mutex> lock(g_shader_mutex);
+		g_shaders.clear();
+		g_depth_slots.clear();
+		g_raw_shaders.clear();
+	}
+	log_line("development core stopped");
+	if (g_log) fclose(g_log);
+	g_log = nullptr;
+}
+const wddev::Core kDevCore = {
+	wddev::kVersion, sizeof(wddev::Core), dev_start, dev_stop,
+	on_init_pipeline, on_destroy_pipeline, on_destroy_device,
+	on_draw, on_draw_indexed, on_draw_indirect, on_dispatch, on_present, draw_settings
+};
+}
+extern "C" __declspec(dllexport) const wddev::Core *wd_get_core_api(uint32_t version, uint32_t size)
+{
+	return version == wddev::kVersion && size == sizeof(wddev::Core) ? &kDevCore : nullptr;
+}
+#endif

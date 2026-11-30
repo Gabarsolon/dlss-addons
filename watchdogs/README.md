@@ -4,7 +4,7 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Status: early.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.0 pre-release.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
 
 ## Requirements
@@ -25,10 +25,17 @@ add-ons), or they will interfere. OptiScaler is optional and not needed.
 
 ## HDR
 
-Works together with the RenoDX add-on for Watch Dogs (tested with its 2025-06-15
-build), including the upscaling presets. RenoDX combined with OptiScaler's
-Neural Rendering does not work: OptiScaler reports a shader that would not
-compile.
+The base game was tested with the 2025-06-15 RenoDX build, including upscaling.
+**Windy City II 1.3.0 needs the separate optional RenoDX compatibility preview**
+provided with this release: the original RenoDX shaders do not match that mod.
+Its HDR brightness controls were confirmed working in DLAA and SR. Replace the
+old RenoDX add-on; keep only one RenoDX Watch Dogs add-on active.
+
+The compatibility preview is a modified build of
+[RenoDX](https://github.com/clshortfuse/renodx), not an upstream release. Its
+source patch, build base and license are in [renodx-compat](renodx-compat).
+It retains D3D11-only callbacks to avoid interfering with OptiScaler's D3D12
+device. Neural Rendering with this new build has not been separately verified.
 
 ## Controls
 
@@ -42,11 +49,41 @@ ReShade overlay, Add-ons tab, **Watch Dogs DLSS**:
 | Jitter strength | | Default 1.0. Lower it if something small still flickers |
 | Texture mip offset | | Texture sharpness when upscaling, default -0.5. Higher is blurrier |
 | Depth of field | | The game has no option for it. Off removes the blur of distant things |
-| Stable depth of field | | Stops distant lights flickering in the blur when upscaling. Leave on |
+| Stable depth of field | | Stops distant lights flickering in the blur when upscaling. Defaults off with Windy City II because its accumulation can ghost |
+| Stabilize distant lights | | Windy City II filter, on by default. Accumulates only far, slow-moving highlights feeding depth of field and bloom; some flicker remains |
+| Car headlight shadows (Windy City II) | | Optional prepared asset switch. Restores the ten ordinary headlight shadow flags; changes apply at the next game launch |
 | Depth correction | | Leave on. Off brings back flicker in lights |
 | Sharpness | | 0 (off) to 1, RCAS applied to the DLSS output. Lower it if thin wires look jagged |
+| Enable hotkeys | | On by default. Off disables the add-on's F8/F9 shortcuts and development F10 capture; overlay controls still work. Remembered across restarts and core reloads |
 
 Log: `wddlss.log` in the `bin` folder.
+
+### Windy City II headlight shadows
+
+Windy City II 1.3.0 disables `bCastShadow` on its ten ordinary vehicle headlight
+presets. To expose the optional checkbox, close the game and prepare the
+installed mod once with Python 3:
+
+```powershell
+python tools\prepare-headlight-shadows.py '<Watch Dogs>\data_win64\mods\tfowc2' --enable
+```
+
+This validates the database and checks that only those ten flags change. It
+appends the modified database to `tfowc2.dat`, preserving all original bytes,
+and saves `tfowc2.fat.wddlss-original`. The checkbox switches the archive entry
+between the original and appended databases. It does not change the auxiliary
+GI lights or cinematic presets. Turning it off restores the original archive
+entry. The setting takes effect at the next game launch; core hot reload does
+not reload the engine's lighting database. More shadow-casting lights can cost
+performance. The user confirmed the restored headlight shadows after restarting.
+
+The add-on refuses to switch an archive whose other entries or prepared data
+have changed. After updating/reinstalling Windy City, remove the old
+`wddlss-headlights.bin` and `tfowc2.fat.wddlss-original` before preparing the new
+version. To remove the prepared switch completely, with the game closed restore
+the matching FAT backup and remove the manifest; the unreferenced appended data
+can remain. Mod-manager integrity checks may report the intentionally changed
+FAT. Game assets and the generated manifest are not part of add-on packages.
 
 ## "DLSS failed to start"
 
@@ -98,6 +135,51 @@ Visual Studio 2022 Build Tools (x64). Point `SDK` at a folder containing:
 
 Then run `build.bat`. None of these are included here. `tools\probe` is the
 capture add-on used to find the passes.
+
+### Development with hot reload
+
+`build_dev.bat` builds a stable `wddlss.addon64` loader and a
+`wddlss_core.dll` from the same rendering source as the single-file build.
+With the game closed, install both:
+
+```powershell
+.\tools\install-dev.ps1 -GameBin '<Watch Dogs>\bin'
+```
+
+After that, rendering and shader-recognition changes can be installed while
+playing:
+
+```powershell
+.\build_dev.bat core
+.\tools\install-dev.ps1 -GameBin '<Watch Dogs>\bin' -CoreOnly
+```
+
+The loader checks every 30 frames, validates the new core, stops the old one
+and replays the surviving game shaders into the new one. The overlay displays
+the loaded version and core build time; `wddlss-loader.log` records swaps.
+Settings are reloaded from the existing `WDDLSS` configuration. GPU resources
+and temporal history are recreated, so a brief hitch/history reset is expected.
+Changes to `src/dev_loader.cpp` or `src/dev_api.h` still require a restart.
+
+For diagnosis, press **F10** or use the development overlay's capture button.
+`wddlss-trace.log` records one frame's shader hashes, HUD detection, composition
+state, viewport and render-target/input sizes. The same action saves four
+consecutive frames in `wddlss-sequence-capture`: scene colour after the resolve
+and before depth of field, original/stabilized blur and bloom inputs, bloom at
+tonemapping, pre-UI colour, DLSS output before/after sharpening, final UI colour,
+motion, depth and the engine's resolve constants. Readbacks cause
+capture hitches and can use several hundred MB; these are development diagnostics.
+The binary textures have five little-endian uint32 header values (magic
+`0x57444831`, width, height, depth, DXGI resource format), then tightly packed
+rows. The resolve constants are raw buffer bytes; `frames.txt` records jitter
+and mode. An empty `wddlss_capture_sequence` file arms an image sequence. The
+older `wddlss_trace` trigger arms only metadata at the next SR gameplay frame.
+
+The installer backs up replaced files in `bin\_wddlss_dev_backups`. To restore a
+single-file build, close the game, restore that backup's `wddlss.addon64` and
+remove `wddlss_core.dll` and `wddlss-development.json`. Old loaded copies in
+`wddlss_loaded` may be removed with the game closed. Release packages continue
+to use the single-file `build.bat` output.
 
 ## Warning
 

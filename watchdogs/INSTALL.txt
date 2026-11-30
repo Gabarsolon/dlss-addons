@@ -1,0 +1,53 @@
+Watch Dogs DLSS 1.2.0 pre-release
+
+Requires an NVIDIA RTX GPU, ReShade with full add-on support, and nvngx_dlss.dll
+from NVIDIA/DLSS. Those dependencies and game files are not included.
+
+INSTALL / UPDATE (game closed)
+1. Copy wddlss.addon64 into <Watch Dogs>\bin, replacing the older version.
+2. Put nvngx_dlss.dll alongside it if it is not already installed.
+3. Set the game's anti-aliasing to Temporal SMAA.
+4. Open ReShade > Add-ons > Watch Dogs DLSS / Watch Dogs DLAA to choose quality.
+
+If you used our DEVELOPMENT LOADER, replace its wddlss.addon64 with this file.
+Move wddlss_core.dll and wddlss-development.json into a backup folder while the
+game is closed. This release does not need them and has no F10 capture feature.
+Keep ReShade.ini to preserve your settings. Do not run another DLSS injector at
+the same time. OptiScaler is optional.
+
+F8 toggles DLSS; F9 cycles jitter direction. Leave jitter Normal, strength 1.
+Uncheck Enable hotkeys below Sharpness if you use those keys for other shortcuts.
+The overlay controls remain usable and your preference is remembered.
+
+WINDY CITY II 1.3.0
+Supported in DLAA and SR. Full-frame Stable depth of field defaults off for this
+mod; Stabilize distant lights filters far highlights for DOF and bloom. Some
+flicker remains. This does not change the DLSS model or preset.
+
+HDR needs the SEPARATE optional RenoDX-WindyCityII-1.2.0-preview.zip download.
+The original RenoDX build does not recognize Windy City's tonemap shaders. Back
+up the old RenoDX add-on outside bin, then install only the compatibility build.
+See its README. HDR is optional; the main DLSS add-on also works without it.
+
+OPTIONAL CAR HEADLIGHT SHADOWS (Python 3, game closed)
+Run once from this extracted package:
+  python tools\prepare-headlight-shadows.py "<Watch Dogs>\data_win64\mods\tfowc2" --enable
+The add-on then exposes Car headlight shadows (Windy City II). On/off changes
+take effect on the next game launch. The tool preserves the original database
+and saves tfowc2.fat.wddlss-original; no game assets are distributed here.
+See README.md for mod-update and restore instructions.
+
+KNOWN LIMITS
+Minor distant-light/bloom flicker, fence shimmer and blurred tyre lettering can
+remain. Tested on one PC with Ultra settings. Graphics settings, game builds,
+and the new RenoDX preview plus Neural Rendering need broader testing.
+
+UNINSTALL
+With the game closed, remove wddlss.addon64. If you enabled headlight shadows,
+turn that checkbox off and restart first, or restore the matching FAT backup as
+described in README.md. Set OutputScalingFactor back to 1 in GamerProfile.xml
+if you want native resolution after removing the add-on.
+
+Support / source: https://github.com/Gabarsolon/dlss-addons
+Nexus: https://www.nexusmods.com/watchdogs/mods/630
+License: MIT. Not affiliated with Ubisoft or NVIDIA. Play offline.

@@ -5,8 +5,14 @@ ReShade add-ons (D3D11, x64, C++20) that give DLSS/DLAA to games without it.
 | Game | Folder | Source |
 |---|---|---|
 | Need for Speed (2015) | `nfs2015/` | one file, `src/dlss.cpp` |
-| Watch Dogs | `watchdogs/` | one file, `src/wddlss.cpp` |
+| Watch Dogs | `watchdogs/` | `src/wddlss.cpp`, optional asset switch in `src/headlight_shadows.h` |
 | Assassin's Creed Syndicate | `acsyndicate/` | `src/loader.cpp` + `src/core.cpp` + `src/host.h`, built into one DLL for release |
+
+Watch Dogs also has a development-only loader (`build_dev.bat`): rendering stays
+in `src/wddlss.cpp`, compiled as `wddlss_core.dll` with `WDDLSS_DEV`.
+`src/dev_loader.cpp` owns ReShade callbacks and caches shader bytecode for replay
+on swaps. Core changes can reload live; loader/`src/dev_api.h` changes need a
+restart. See the game's README for install/update commands and F10 diagnostics.
 
 Start with `docs/`: it holds what is known about each game, the method all three
 share and every bug met, by symptom (`docs/pitfalls.md`). Then read the game's
