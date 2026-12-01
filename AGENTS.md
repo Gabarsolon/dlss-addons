@@ -51,6 +51,11 @@ changes, and the docs with anything learnt.
 - Do not patch game code or defeat protection. The add-ons change draw calls
   through ReShade and write checked data values in their own process.
 - Do not force a DLSS preset or model: tune the inputs for the default one.
+- Every add-on with keyboard shortcuts must offer a persistent **Enable hotkeys**
+  checkbox near the bottom of its overlay. Turning it off disables all add-on
+  shortcuts, including development capture/test keys, while overlay controls
+  remain usable. Keep tracking key releases while disabled so re-enabling does
+  not trigger a held key.
 - Say what was tested in the game and what was not; a release the user has not
   played is a pre-release.
 - Play offline: add-ons in an online game are at the player's own risk (the
@@ -64,6 +69,20 @@ changes, and the docs with anything learnt.
 - `nvngx_dlss.dll` and the SDK files: users and builders fetch them from the
   vendors.
 - Memory scanners, trigger files for tests with paths from one PC, game folders.
+
+## Comparison screenshot labels
+
+- Use the user's latest explicit image-to-mode mapping, including corrections;
+  do not infer modes from image quality or filename order.
+- Put **DLAA** tags in the top-right corner and baseline tags (**TAA**, Temporal
+  SMAA, etc.) in the top-left, unless the user specifies another placement.
+- Reuse the existing programmatic labeling style: bold Arial, white text with a
+  black outline (64 px text, 4 px outline and 32 px horizontal margin at 1440p;
+  scale proportionally for other sizes).
+- Add text using the existing labeling function, preserving the original files,
+  resolution and every scene pixel outside the text. Save lossless PNG copies.
+  Move superseded, incorrectly labeled copies out of the delivery folder so the
+  current comparison has one correctly labeled file per source.
 
 ## Commits and releases
 

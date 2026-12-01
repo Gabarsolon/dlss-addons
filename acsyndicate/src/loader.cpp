@@ -12,6 +12,8 @@
 #include <shared_mutex>
 #include <string>
 #include <unordered_map>
+#include <memory>
+#include <vector>
 #include "host.h"
 
 using namespace reshade::api;
@@ -19,23 +21,46 @@ using namespace reshade::api;
 namespace {
 
 Host g_host = {};
+bool g_hotkeys_enabled = true;
+bool g_character_vectors_enabled = true;
+bool g_vehicle_vectors_enabled = false;
+bool g_video_vsr_enabled = true;
+unsigned g_video_vsr_quality = 2;
 std::mutex g_shader_mutex;
 std::unordered_map<uint64_t, uint32_t> g_shaders;
+
+using core_shader_fn = void (*)(uint64_t, uint32_t, const void *, size_t);
+using core_character_setting_fn = void (*)(bool);
+using core_video_setting_fn = void (*)(bool, unsigned);
 
 #ifdef ACS_SINGLE
 core_draw_fn g_draw = core_draw;
 core_clear_depth_fn g_clear = core_clear_depth;
 core_samplers_fn g_samplers = core_samplers;
 core_stop_fn g_stop = core_stop;
+core_set_hotkeys_fn g_set_hotkeys = core_set_hotkeys;
+core_character_setting_fn g_set_character_motion = core_set_character_motion;
+core_character_setting_fn g_set_vehicle_motion = core_set_vehicle_motion;
+core_video_setting_fn g_set_video_vsr = core_set_video_vsr;
 int g_generation = 0;
 void try_load() {}
 #define CORE_READ_LOCK // nothing to swap, so nothing to guard
 #else
+// Keep original vertex/compute bytecode for development cores loaded later.
+// GPU shader objects expose no supported API to retrieve it after creation.
+core_shader_fn g_shader_update = nullptr;
+core_character_setting_fn g_set_character_motion = nullptr;
+core_character_setting_fn g_set_vehicle_motion = nullptr;
+core_video_setting_fn g_set_video_vsr = nullptr;
+struct CachedShader { uint32_t stage; std::vector<uint8_t> bytes; };
+std::unordered_map<uint64_t, std::shared_ptr<CachedShader>> g_shader_blobs;
+std::vector<std::pair<uint64_t, std::shared_ptr<CachedShader>>> g_shader_updates;
 std::shared_mutex g_core_mutex;
 core_draw_fn g_draw = nullptr;
 core_clear_depth_fn g_clear = nullptr;
 core_samplers_fn g_samplers = nullptr;
 core_stop_fn g_stop = nullptr;
+core_set_hotkeys_fn g_set_hotkeys = nullptr;
 FILETIME g_core_time = {};
 int g_generation = 0;
 
@@ -68,6 +93,25 @@ void try_load()
 	g_clear = clear;
 	g_samplers = reinterpret_cast<core_samplers_fn>(GetProcAddress(module, "core_samplers"));
 	g_stop = stop;
+	g_set_hotkeys = reinterpret_cast<core_set_hotkeys_fn>(GetProcAddress(module, "core_set_hotkeys"));
+	g_shader_update = reinterpret_cast<core_shader_fn>(GetProcAddress(module, "core_shader"));
+	g_set_character_motion = reinterpret_cast<core_character_setting_fn>(GetProcAddress(module, "core_set_character_motion"));
+	g_set_vehicle_motion = reinterpret_cast<core_character_setting_fn>(GetProcAddress(module, "core_set_vehicle_motion"));
+	g_set_video_vsr = reinterpret_cast<core_video_setting_fn>(GetProcAddress(module, "core_set_video_vsr"));
+	const auto has_video = reinterpret_cast<bool (*)()>(GetProcAddress(module, "core_has_video_vsr"));
+	if (!has_video || !has_video()) g_set_video_vsr = nullptr;
+	if (g_set_character_motion != nullptr) g_set_character_motion(g_character_vectors_enabled);
+	if (g_set_vehicle_motion != nullptr) g_set_vehicle_motion(g_vehicle_vectors_enabled);
+	if (g_set_video_vsr != nullptr) g_set_video_vsr(g_video_vsr_enabled, g_video_vsr_quality);
+	if (g_shader_update != nullptr)
+	{
+		const std::lock_guard<std::mutex> shaders(g_shader_mutex);
+		for (const auto &[handle, shader] : g_shader_blobs)
+			g_shader_update(handle, shader->stage, shader->bytes.data(), shader->bytes.size());
+		g_shader_updates.clear();
+	}
+	if (g_set_hotkeys != nullptr)
+		g_set_hotkeys(g_hotkeys_enabled);
 	g_core_time = data.ftLastWriteTime;
 	g_host.failed = 0;
 	g_host.last_eval = 0;
@@ -136,6 +180,24 @@ void on_init_pipeline(device *device, pipeline_layout, uint32_t count, const pip
 		return;
 	for (uint32_t i = 0; i < count; ++i)
 	{
+		if (subobjects[i].type == pipeline_subobject_type::vertex_shader ||
+			subobjects[i].type == pipeline_subobject_type::compute_shader)
+		{
+			const auto *desc = static_cast<const shader_desc *>(subobjects[i].data);
+			if (desc->code == nullptr || desc->code_size == 0) continue;
+#ifdef ACS_SINGLE
+            core_shader(handle.handle, subobjects[i].type == pipeline_subobject_type::vertex_shader ? 1 : 2, desc->code, desc->code_size);
+#else
+			auto shader = std::make_shared<CachedShader>();
+			shader->stage = subobjects[i].type == pipeline_subobject_type::vertex_shader ? 1 : 2;
+			const auto *bytes = static_cast<const uint8_t *>(desc->code);
+			shader->bytes.assign(bytes, bytes + desc->code_size);
+			const std::lock_guard<std::mutex> lock(g_shader_mutex);
+			g_shader_blobs[handle.handle] = shader;
+			g_shader_updates.emplace_back(handle.handle, std::move(shader));
+#endif
+			continue;
+		}
 		if (subobjects[i].type != pipeline_subobject_type::pixel_shader)
 			continue;
 		const auto *desc = static_cast<const shader_desc *>(subobjects[i].data);
@@ -152,13 +214,24 @@ void on_destroy_pipeline(device *, pipeline handle)
 {
 	const std::lock_guard<std::mutex> lock(g_shader_mutex);
 	g_shaders.erase(handle.handle);
+#ifdef ACS_SINGLE
+	core_shader(handle.handle,0,nullptr,0);
+#else
+	if (g_shader_blobs.erase(handle.handle) != 0)
+		g_shader_updates.emplace_back(handle.handle, nullptr);
+#endif
 }
 
 void save_settings()
 {
+	reshade::set_config_value(nullptr, "ACSDLSS", "CharacterMotion", g_character_vectors_enabled);
+	reshade::set_config_value(nullptr, "ACSDLSS", "VehicleMotion", g_vehicle_vectors_enabled);
+	reshade::set_config_value(nullptr, "ACSDLSS", "VideoVSR", g_video_vsr_enabled);
+	reshade::set_config_value(nullptr, "ACSDLSS", "VideoVSRQuality", g_video_vsr_quality);
 	reshade::set_config_value(nullptr, "ACSDLSS", "Enabled", g_host.enabled);
 	reshade::set_config_value(nullptr, "ACSDLSS", "JitterSign", g_host.sign);
 	reshade::set_config_value(nullptr, "ACSDLSS", "Sharpness", g_host.sharpness);
+	reshade::set_config_value(nullptr, "ACSDLSS", "HotkeysEnabled", g_hotkeys_enabled);
 }
 
 const char *const kPresets[] = { "DLAA (100%)", "Quality (67%)", "Balanced (58%)", "Performance (50%)", "Ultra Performance (33%)" };
@@ -172,22 +245,40 @@ void on_present(effect_runtime *runtime)
 	static bool f8_down = false, f9_down = false;
 	const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
 	const bool f9 = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
-	if (f8 && !f8_down)
+	if (g_hotkeys_enabled && f8 && !f8_down)
 		g_host.enabled = !g_host.enabled;
-	if (f9 && !f9_down)
+	if (g_hotkeys_enabled && f9 && !f9_down)
 		g_host.sign = (g_host.sign + 1) % 5;
-	if ((f8 && !f8_down) || (f9 && !f9_down))
+	if (g_hotkeys_enabled && ((f8 && !f8_down) || (f9 && !f9_down)))
 		save_settings();
 	f8_down = f8;
 	f9_down = f9;
 	if (++g_host.frame % 30 == 1)
 		try_load();
+	CORE_READ_LOCK;
+	if (g_set_character_motion != nullptr) g_set_character_motion(g_character_vectors_enabled);
+	if (g_set_vehicle_motion != nullptr) g_set_vehicle_motion(g_vehicle_vectors_enabled);
+	if (g_set_video_vsr != nullptr) g_set_video_vsr(g_video_vsr_enabled, g_video_vsr_quality);
+#ifndef ACS_SINGLE
+	if (g_shader_update != nullptr)
+	{
+		std::vector<std::pair<uint64_t, std::shared_ptr<CachedShader>>> updates;
+		{
+			const std::lock_guard<std::mutex> shaders(g_shader_mutex);
+			updates.swap(g_shader_updates);
+		}
+		for (const auto &[handle, shader] : updates)
+			g_shader_update(handle, shader ? shader->stage : 0, shader ? shader->bytes.data() : nullptr, shader ? shader->bytes.size() : 0);
+	}
+#endif
+	if (g_set_hotkeys != nullptr)
+		g_set_hotkeys(g_hotkeys_enabled);
 }
 
 void draw_overlay(effect_runtime *)
 {
 	bool enabled = g_host.enabled != 0;
-	if (ImGui::Checkbox("DLAA (F8)", &enabled))
+	if (ImGui::Checkbox("DLSS (F8)", &enabled))
 	{
 		g_host.enabled = enabled;
 		save_settings();
@@ -239,6 +330,37 @@ void draw_overlay(effect_runtime *)
 	}
 	if (ImGui::SliderFloat("Sharpness", &g_host.sharpness, 0.0f, 1.0f, "%.2f"))
 		save_settings();
+	if (g_set_character_motion != nullptr && ImGui::Checkbox("Character motion vectors (experimental)", &g_character_vectors_enabled))
+	{
+		save_settings();
+		g_set_character_motion(g_character_vectors_enabled);
+	}
+	if (g_set_vehicle_motion != nullptr && ImGui::Checkbox("Vehicle motion vectors (experimental)", &g_vehicle_vectors_enabled))
+	{
+		save_settings();
+		g_set_vehicle_motion(g_vehicle_vectors_enabled);
+	}
+	if (g_set_video_vsr != nullptr)
+	{
+		if (ImGui::Checkbox("Video Super Resolution (experimental)", &g_video_vsr_enabled))
+		{
+			save_settings();
+			g_set_video_vsr(g_video_vsr_enabled, g_video_vsr_quality);
+		}
+		const char *const qualities[] = { "Low", "Medium", "High", "Ultra" };
+		int quality = static_cast<int>(g_video_vsr_quality) - 1;
+		if (ImGui::Combo("VSR quality", &quality, qualities, 4))
+		{
+			g_video_vsr_quality = static_cast<unsigned>(quality + 1);
+			save_settings();
+			g_set_video_vsr(g_video_vsr_enabled, g_video_vsr_quality);
+		}
+		ImGui::TextDisabled("VSR enhances supported pre-rendered videos and uses extra GPU time.");
+	}
+	if (ImGui::Checkbox("Enable hotkeys", &g_hotkeys_enabled))
+		save_settings();
+	if (!g_hotkeys_enabled)
+		ImGui::TextDisabled("Keyboard shortcuts are off. Overlay controls remain available.");
 	if (g_host.failed)
 		ImGui::TextUnformatted("DLSS failed to start, see acsdlss.log.");
 	else if (g_host.enabled && g_host.last_eval != 0 && g_host.frame <= g_host.last_eval + 2)
@@ -268,6 +390,15 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 		reshade::get_config_value(nullptr, "ACSDLSS", "Enabled", g_host.enabled);
 		reshade::get_config_value(nullptr, "ACSDLSS", "JitterSign", g_host.sign);
 		reshade::get_config_value(nullptr, "ACSDLSS", "Sharpness", g_host.sharpness);
+		reshade::get_config_value(nullptr, "ACSDLSS", "HotkeysEnabled", g_hotkeys_enabled);
+		reshade::get_config_value(nullptr, "ACSDLSS", "CharacterMotion", g_character_vectors_enabled);
+		// Vehicles default off independently of the former combined checkbox.
+		reshade::get_config_value(nullptr, "ACSDLSS", "VehicleMotion", g_vehicle_vectors_enabled);
+		reshade::get_config_value(nullptr, "ACSDLSS", "VideoVSR", g_video_vsr_enabled);
+		reshade::get_config_value(nullptr, "ACSDLSS", "VideoVSRQuality", g_video_vsr_quality);
+		if (g_video_vsr_quality < 1 || g_video_vsr_quality > 4) g_video_vsr_quality = 2;
+		if (g_set_hotkeys != nullptr)
+			g_set_hotkeys(g_hotkeys_enabled);
 		int model = 0;
 		reshade::get_config_value(nullptr, "ACSDLSS", "Model", model);
 		g_host.extra[6] = static_cast<float>(model);
@@ -290,6 +421,9 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
 		reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(on_clear_depth);
 		reshade::register_event<reshade::addon_event::push_descriptors>(on_push_descriptors);
 		reshade::register_overlay("AC Syndicate DLSS", draw_overlay);
+#ifdef ACS_SINGLE
+		core_start(module); // Register all runtime hooks before the first game draw.
+#endif
 	}
 	else if (reason == DLL_PROCESS_DETACH)
 		reshade::unregister_addon(module);

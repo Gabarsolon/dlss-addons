@@ -9,7 +9,8 @@ nothing.
 | [how-it-works.md](how-it-works.md) | The method that all three share, and the problems that came back in each |
 | [nfs-2015.md](nfs-2015.md) | Need for Speed (2015): TAA with real jitter, render scale in memory, garage |
 | [watch-dogs.md](watch-dogs.md) | Watch Dogs: no jitter at all, hidden render scale, HDR and OptiScaler |
-| [ac-syndicate.md](ac-syndicate.md) | Assassin's Creed Syndicate: two jitter positions, no motion for characters, exposure bug |
+| [ac-syndicate.md](ac-syndicate.md) | Assassin's Creed Syndicate: projection jitter, geometry-derived motion, exposure bug |
+| [ac-syndicate-audit.md](ac-syndicate-audit.md) | Syndicate SR audit: performance evidence, Watch Dogs comparison, object-motion investigation |
 | [pitfalls.md](pitfalls.md) | Everything that went wrong, by symptom, with the cause |
 
 How sure to be: a line is **confirmed** when a person saw it in the running game

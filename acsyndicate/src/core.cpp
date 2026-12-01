@@ -12,12 +12,19 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
 #include <atomic>
 #include <cmath>
 #include <unordered_map>
+#include <initializer_list>
+#include <reshade.hpp>
+#include <shared_mutex>
+#ifdef ACS_VIDEO_SDK
+#include <nvsdk_ngx_helpers_vsr.h>
+#endif
 
 // Development builds (ACS_DEV) carry the capture and test code and are loaded as
 // a separate DLL by loader.cpp. The release (ACS_SINGLE) is one file: the loader
@@ -28,7 +35,20 @@
 #define CORE_EXPORT extern "C" __declspec(dllexport)
 #endif
 
+void commit_game_resolution();
+
 namespace {
+void resolve_character_motion(ID3D11DeviceContext *);
+#ifdef ACS_DEV
+void arm_motion_probe();
+#endif
+void start_video_vsr();
+void unregister_video_vsr();
+#ifdef ACS_DEV
+void note_video_vsr_draw(ID3D11DeviceContext *);
+#endif
+thread_local bool t_video_replay = false;
+thread_local bool t_video_draw = false;
 
 constexpr uint32_t kFxaaHash = 0x05551a09;
 constexpr uint32_t kHudHash = 0x06a98a66;     // blends the 2x multisampled HUD layer onto the frame
@@ -36,6 +56,9 @@ constexpr uint32_t kStretchHash = 0x3fc07d53; // plain copy; with a larger targe
 constexpr uint32_t kTaaHashes[] = { 0x48f1ac4e, 0xc3b53fc5 };
 // camera motion from depth into the motion target; its first input is device depth
 constexpr uint32_t kMotionHashes[] = { 0xf85dcf04, 0x5eb04017, 0xc4db27e6 };
+// Three lighting passes recorded together in the Animus loading room.
+constexpr uint32_t kLoadingHashes[] = { 0xfdf6a09f, 0x75b266d7, 0x580b5b09 };
+uint64_t g_loading_seen[3] = {};
 
 std::wstring g_dir;
 FILE *g_log = nullptr;
@@ -59,9 +82,35 @@ ID3D11Buffer *g_jitter_staging[2] = {};
 float g_jitter[2][2] = {}; // by frame parity
 
 bool g_enabled = true, g_failed = false, g_inverted = false, g_depth_known = false;
+std::atomic<bool> g_hotkeys_enabled{ true };
 int g_sign = 0;
-uint64_t g_frame = 0, g_last_eval = 0, g_depth_frame = 0, g_fxaa_frame = 0, g_fxaa_seen = 0;
+// Every callback uses its own frame snapshot. Deferred recording must not
+// overwrite the immediate thread's frame while it evaluates or composes.
+thread_local uint64_t g_frame = 0;
+uint64_t g_last_eval = 0, g_depth_frame = 0, g_fxaa_frame = 0, g_fxaa_seen = 0;
+UINT g_fxaa_width = 0, g_fxaa_height = 0;
+uint64_t g_fxaa_size_frame = ~0ull;
 uint32_t g_evaluations = 0;
+std::atomic<uint64_t> g_temporal_cb_id{ 0 };
+std::atomic<uint64_t> g_cinematic_seen{ 0 };
+std::atomic<bool> g_cinematic_active{ false };
+thread_local uint64_t t_draw_frame = 0;
+float g_uploaded_motion_shift[2] = {};
+float g_uploaded_native_jitter[2] = {};
+uint64_t g_uploaded_motion_frame = ~0ull;
+bool g_uploaded_motion_projection = false;
+#ifdef ACS_DEV
+std::atomic<bool> g_specular_aa_enabled{ true };
+#else
+constexpr bool g_specular_aa_enabled = true;
+#endif
+#ifdef ACS_DEV
+float g_uploaded_eye[3] = {}, g_uploaded_direction[3] = {};
+float g_diagnostic_eval_jitter[2] = {};
+uint64_t g_diagnostic_eval_frame = ~0ull;
+bool g_diagnostic_eval_reset = false;
+unsigned long long g_screen_trace_until = 0;
+#endif
 // The motion pass is recorded on deferred contexts, on other threads.
 std::mutex g_depth_mutex;
 std::unordered_map<uint64_t, bool> g_cleared; // depth resource -> cleared to 0
@@ -243,7 +292,10 @@ ID3D11Texture2D *g_final = nullptr;
 ID3D11UnorderedAccessView *g_final_uav = nullptr;
 ID3D11ShaderResourceView *g_sharp_srv = nullptr;
 ID3D11Buffer *g_temporal_copy = nullptr;
-uint64_t g_temporal_frame = 0, g_final_frame = 0, g_temporal_seen = 0;
+uint64_t g_temporal_frame = 0, g_final_frame = 0;
+std::atomic<uint64_t> g_temporal_seen{ 0 };
+bool g_temporal_copy_compensated = false;
+float g_temporal_copy_shift[2] = {};
 UINT g_width_render = 0; // the size the game draws at
 
 // AMD's RCAS filter on the DLSS output (already tonemapped, 0 to 1).
@@ -511,6 +563,17 @@ void read_jitter(ID3D11DeviceContext *context, UINT width, UINT height)
 	context->PSGetConstantBuffers(7, 1, &buffer);
 	if (buffer == nullptr)
 		return;
+	g_temporal_cb_id.store(reinterpret_cast<uint64_t>(buffer), std::memory_order_relaxed);
+	{
+		const std::lock_guard<std::mutex> lock(g_depth_mutex);
+		if (g_uploaded_motion_projection && g_uploaded_motion_frame == t_draw_frame)
+		{
+			g_jitter[0][0] = g_uploaded_native_jitter[0];
+			g_jitter[0][1] = g_uploaded_native_jitter[1];
+			buffer->Release();
+			return;
+		}
+	}
 	D3D11_BUFFER_DESC desc;
 	buffer->GetDesc(&desc);
 	++g_pass_count;
@@ -604,7 +667,13 @@ void capture_write(ID3D11DeviceContext *context)
 			{
 				const uint32_t header[3] = { desc.Width, desc.Height, static_cast<uint32_t>(desc.Format) };
 				fwrite(header, 4, 3, f);
-				const UINT bytes = desc.Format >= DXGI_FORMAT_R16G16B16A16_TYPELESS && desc.Format <= DXGI_FORMAT_R16G16B16A16_SINT ? 8 : 4;
+				const UINT bytes = desc.Format >= DXGI_FORMAT_R32G32B32A32_TYPELESS && desc.Format <= DXGI_FORMAT_R32G32B32A32_SINT ? 16 :
+					desc.Format >= DXGI_FORMAT_R32G32B32_TYPELESS && desc.Format <= DXGI_FORMAT_R32G32B32_SINT ? 12 :
+					(desc.Format >= DXGI_FORMAT_R16G16B16A16_TYPELESS && desc.Format <= DXGI_FORMAT_R16G16B16A16_SINT) ||
+					(desc.Format >= DXGI_FORMAT_R32G32_TYPELESS && desc.Format <= DXGI_FORMAT_R32G32_SINT) ||
+					(desc.Format >= DXGI_FORMAT_R32G8X24_TYPELESS && desc.Format <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ? 8 :
+					desc.Format >= DXGI_FORMAT_R8_TYPELESS && desc.Format <= DXGI_FORMAT_R8_SINT ? 1 :
+					desc.Format >= DXGI_FORMAT_R16_TYPELESS && desc.Format <= DXGI_FORMAT_R16_SINT ? 2 : 4;
 				for (UINT y = 0; y < desc.Height; ++y)
 					fwrite(static_cast<const uint8_t *>(mapped.pData) + y * mapped.RowPitch, bytes, desc.Width, f);
 				fclose(f);
@@ -642,6 +711,19 @@ unsigned g_gpu_samples = 0;
 #else
 constexpr int g_perf_step = -1;
 #endif
+#ifdef ACS_DEV
+extern int g_character_motion_override;
+#include "profile.h"
+#else
+constexpr bool original_shadows() { return false; }
+#endif
+#ifdef ACS_DEV
+void start_character_probe();
+void unregister_character_probe();
+#endif
+void start_character_runtime();
+void unregister_character_runtime();
+#include "camera_uploads.h"
 // The game's adapted exposure: a 1x1 float the pass bcf349ae renders to. It can
 // come out of a resolution switch broken (black or white picture that stays).
 constexpr uint32_t kExposureHash = 0xbcf349ae;
@@ -669,9 +751,9 @@ float g_mip_offset = 0.0f; // added to log2(render / screen)
 ID3D11Resource *g_game_motion = nullptr; // the temporal pass's motion input, with its marks
 bool g_map_open = false;
 
-// The game jitters between two positions only, too few to upscale from. While
-// upscaling, geometry drawn against the scene depth is also shifted by a
-// sub-pixel viewport offset that follows a Halton sequence per frame. F7: off/on.
+// The game's two jitter positions are insufficient for SR. Camera uploads use
+// a full Halton projection sequence; the old viewport path is retained for
+// calibration/fallback and development comparisons. F7: off/on.
 std::atomic<ID3D11Resource *> g_scene_depth{ nullptr }; // address only
 int g_extra = 2; // F7 and the overlay: 0 off, 2 on (1 behaves like 2 and is only kept for saved settings)
 int g_extra_choice = 2; // what the user picked; tests change g_extra only
@@ -687,10 +769,8 @@ float halton(unsigned index, unsigned base)
 	return result;
 }
 
-// A viewport shifted by a negative amount leaves the last row or column
-// unwritten, and the game's fog and motion blur then smear that into the picture.
-// So our offset is never negative; its middle is taken off again in what DLSS is
-// told, which only moves the whole upscaled scene by half a render pixel.
+// The fallback viewport path must stay positive and within half a pixel to
+// avoid unwritten edges. Projection jitter can cover both signs safely.
 std::mutex g_offset_mutex;
 struct FrameOffset
 {
@@ -708,15 +788,19 @@ float extra_span()
 	return 0.5f;
 }
 
-// Our viewport offset for a frame: decided once, then the same for every thread
-// recording it and for DLSS.
+// Added camera offset for a frame: shared by recording threads and DLSS.
 void extra_offset(unsigned long long frame, float &x, float &y)
 {
 	x = y = 0.0f;
-	if (!g_extra || g_map_open || !super_resolution() || g_temporal_seen + 5 < frame)
+	if (!g_extra || g_map_open || !super_resolution() ||
+		(g_temporal_seen + 5 < frame && g_cinematic_seen + 5 < frame))
 		return;
+	int mode = g_extra;
+	const bool projection = full_camera_jitter(frame);
+	if (projection) mode |= 16 | ((g_native_camera_parity.load() & 1) << 5);
+	if (g_cinematic_active.load(std::memory_order_relaxed)) mode |= 64;
 	thread_local FrameOffset mine;
-	if (mine.frame == frame && mine.mode == g_extra)
+	if (mine.frame == frame && mine.mode == mode)
 	{
 		x = mine.x;
 		y = mine.y;
@@ -724,15 +808,25 @@ void extra_offset(unsigned long long frame, float &x, float &y)
 	}
 	const std::lock_guard<std::mutex> lock(g_offset_mutex);
 	FrameOffset &kept = g_offsets[frame % 8];
-	if (kept.frame != frame || kept.mode != g_extra)
+	if (kept.frame != frame || kept.mode != mode)
 	{
 		const float ratio = static_cast<float>(g_screen_width) / g_width_render;
 		const unsigned phases = static_cast<unsigned>(8.0f * ratio * ratio + 0.999f);
 		const unsigned index = static_cast<unsigned>(frame % phases) + 1;
 		kept.frame = frame;
-		kept.mode = g_extra;
+		kept.mode = mode;
 		kept.x = halton(index, 2) * extra_span();
 		kept.y = halton(index, 3) * extra_span();
+		if (projection)
+		{
+			desired_camera_jitter(frame, g_width_render, kept.x, kept.y);
+			if (!g_cinematic_active.load(std::memory_order_relaxed))
+			{
+				const float native = ((frame & 1) ^ g_native_camera_parity.load()) != 0 ? -0.25f : 0.25f;
+				kept.x -= native;
+				kept.y -= native;
+			}
+		}
 	}
 	mine = kept;
 	x = kept.x;
@@ -758,6 +852,7 @@ void apply_extra_jitter(ID3D11DeviceContext *context, unsigned long long frame)
 	D3D11_VIEWPORT viewport = {};
 	UINT count = 1;
 	context->RSGetViewports(&count, &viewport);
+
 	// only the single full frame viewport, possibly already shifted by us
 	if (count != 1 || viewport.Width != static_cast<float>(g_width_render) ||
 		std::fabs(viewport.TopLeftX) >= 1.0f || std::fabs(viewport.TopLeftY) >= 1.0f)
@@ -779,7 +874,9 @@ void apply_extra_jitter(ID3D11DeviceContext *context, unsigned long long frame)
 			if (state != nullptr)
 				state->GetDesc(&desc);
 			release(state);
-			if (desc.DepthEnable)
+			bool viewport_shift = desc.DepthEnable != FALSE;
+			viewport_shift &= !full_camera_jitter(frame);
+			if (viewport_shift)
 				extra_offset(frame, x, y);
 			if (desc.DepthEnable && desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL)
 				t_corrected = Corrected();
@@ -812,16 +909,20 @@ ID3D11Texture2D *upscale(
 		g_failed = true;
 		return nullptr;
 	}
+#ifdef ACS_DEV
+	ProfileScope inputs_time(context, ProfileStage::Inputs);
+#endif
 	ID3D11Resource *depth = nullptr;
 	{
 		const std::lock_guard<std::mutex> lock(g_depth_mutex);
 		g_depth_srv->GetResource(&depth);
 	}
 	bool done = false;
+	const bool hotkeys_enabled = g_hotkeys_enabled.load(std::memory_order_relaxed);
 #ifdef ACS_DEV
 	static bool f3_down = false;
 	const bool f3 = (GetAsyncKeyState(VK_F3) & 0x8000) != 0;
-	if (f3 && !f3_down)
+	if (hotkeys_enabled && f3 && !f3_down)
 	{
 		g_estimate = !g_estimate;
 		log_line("motion estimate %d", g_estimate);
@@ -852,7 +953,12 @@ ID3D11Texture2D *upscale(
 			g_history_extra[i] = shift[i];
 		}
 	}
-	const float correction[4] = { g_jitter[0][0], g_jitter[0][1], g_bias_strength, 0 };
+	float correction[4] = { g_jitter[0][0], g_jitter[0][1], g_bias_strength, 0 };
+	{
+		const std::lock_guard<std::mutex> lock(g_depth_mutex);
+		correction[0] += (g_uploaded_motion_shift[0] - (g_temporal_copy_compensated ? g_temporal_copy_shift[0] : 0)) * 0.5f;
+		correction[1] += (g_uploaded_motion_shift[1] - (g_temporal_copy_compensated ? g_temporal_copy_shift[1] : 0)) * 0.5f;
+	}
 	context->UpdateSubresource(g_constants, 0, nullptr, correction, 0, 0);
 	context->CSSetShader(g_decode, nullptr, 0);
 	context->CSSetConstantBuffers(0, 1, &g_constants);
@@ -869,11 +975,15 @@ ID3D11Texture2D *upscale(
 	}
 	context->Dispatch((g_width + 7) / 8, (g_height + 7) / 8, 1);
 	context->ClearState();
+	resolve_character_motion(context);
+#ifdef ACS_DEV
+	inputs_time.finish();
+#endif
 
 #ifdef ACS_DEV
 	static bool f6_down = false;
 	const bool f6 = (GetAsyncKeyState(VK_F6) & 0x8000) != 0;
-	if (f6 && !f6_down)
+	if (hotkeys_enabled && f6 && !f6_down)
 	{
 		g_bias_strength = g_bias_strength >= 1.0f ? 0.0f : g_bias_strength + 0.5f;
 		log_line("moving object bias %.1f", g_bias_strength);
@@ -883,7 +993,7 @@ ID3D11Texture2D *upscale(
 #endif
 	static bool f7_down = false;
 	const bool f7 = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
-	if (f7 && !f7_down)
+	if (hotkeys_enabled && f7 && !f7_down)
 	{
 		g_extra = g_extra_choice = g_extra ? 0 : 2;
 #ifdef ACS_DEV
@@ -896,7 +1006,15 @@ ID3D11Texture2D *upscale(
 	float extra_x = 0.0f, extra_y = 0.0f;
 	extra_offset(g_frame, extra_x, extra_y);
 	// the middle of our offsets is not part of the jitter (nothing when there are none)
-	const float middle = extra_x != 0.0f || extra_y != 0.0f ? extra_span() / 2 : 0.0f;
+	float middle = extra_x != 0.0f || extra_y != 0.0f ? extra_span() / 2 : 0.0f;
+	{
+		const std::lock_guard<std::mutex> lock(g_depth_mutex);
+		if (g_uploaded_motion_projection)
+		{
+			extra_x = g_uploaded_motion_shift[0]; extra_y = g_uploaded_motion_shift[1];
+			middle = 0;
+		}
+	}
 	const float jitter[2] = { g_jitter[0][0] + extra_x - middle, g_jitter[0][1] + extra_y - middle };
 	NVSDK_NGX_D3D11_DLSS_Eval_Params eval = {};
 	eval.Feature.pInColor = color;
@@ -910,12 +1028,39 @@ ID3D11Texture2D *upscale(
 	eval.InJitterOffsetX = g_sign == 4 ? 0 : (g_sign & 1) ? -jitter[0] : jitter[0];
 	eval.InJitterOffsetY = g_sign == 4 ? 0 : (g_sign & 2) ? -jitter[1] : jitter[1];
 	eval.InReset = g_frame > g_last_eval + 1;
+	eval.InReset |= t_draw_frame == g_camera_reset_frame.load();
+#ifdef ACS_DEV
+	ProfileScope ngx_time(context, ProfileStage::Ngx);
+#endif
 	const NVSDK_NGX_Result result = g_perf_step == 5 ? NVSDK_NGX_Result_Success : NGX_D3D11_EVALUATE_DLSS_EXT(context, g_feature, g_params, &eval);
 	done = NVSDK_NGX_SUCCEED(result);
 #ifdef ACS_DEV
+	g_diagnostic_eval_jitter[0] = eval.InJitterOffsetX;
+	g_diagnostic_eval_jitter[1] = eval.InJitterOffsetY;
+	g_diagnostic_eval_frame = g_frame;
+	g_diagnostic_eval_reset = eval.InReset;
+	ngx_time.finish();
+	if (g_profile_current != nullptr && g_perf_step != 5)
+	{
+		++g_profile_current->evaluations;
+		g_profile_current->successes += done;
+	}
+#endif
+#ifdef ACS_DEV
 	const bool f10 = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
-	if (f10 && !g_f10_down && g_capture == 0)
+	static ULONGLONG capture_looked = 0;
+	bool capture_requested = false;
+	if (GetTickCount64() >= capture_looked + 250)
+	{
+		capture_looked = GetTickCount64();
+		capture_requested = DeleteFileW((g_dir + L"\\run_capture").c_str()) != FALSE;
+		if (g_cinematic_active.load() && DeleteFileW((g_dir + L"\\run_cinematic_capture").c_str())) capture_requested = true;
+	}
+	if (((hotkeys_enabled && f10 && !g_f10_down) || capture_requested) && g_capture == 0)
+	{
 		g_capture = kCaptureFrames;
+		arm_motion_probe();
+	}
 	g_f10_down = f10;
 	if (g_capture > 0)
 	{
@@ -931,7 +1076,7 @@ ID3D11Texture2D *upscale(
 				capture_texture(context, g_game_motion, frame, L"marks");
 		}
 		log_line("capture %d: jitter %.3f %.3f reset %d", frame, eval.InJitterOffsetX, eval.InJitterOffsetY, eval.InReset);
-			log_line("parts %d: game %.4f %.4f extra %.4f %.4f present %llu pass %llu", frame, g_jitter[0][0], g_jitter[0][1], extra_x, extra_y, g_frame, g_pass_count);
+			log_line("parts %d: game %.4f %.4f extra %.4f %.4f present %llu pass %llu cinematic=%d", frame, g_jitter[0][0], g_jitter[0][1], extra_x, extra_y, g_frame, g_pass_count, g_cinematic_active.load());
 		if (g_capture == 0)
 			capture_write(context);
 	}
@@ -988,10 +1133,12 @@ ID3D11Texture2D *upscale(
 				context->Unmap(g_exposure_staging, 0);
 				g_exposure_pending = false;
 				const bool after_switch = g_switched_ms != 0 && GetTickCount64() < g_switched_ms + 12000;
-				// normal values are well under 1; broken ones went past 100000
-				const bool broken = !std::isfinite(g_exposure_value) || g_exposure_value <= 0.0f || g_exposure_value > 1000.0f ||
-					(g_exposure_good > 0.0f && (g_exposure_value > g_exposure_good * 4 || g_exposure_value < g_exposure_good / 4));
-				if (!broken && (!after_switch || g_exposure_good == 0.0f))
+				// Scene/camera changes legitimately span orders of magnitude. A
+				// frozen pre-switch value caused false recovery loops while moving.
+				// Only invalid values justify the fallback resize; the development
+				// path resets adaptation once after confirmed target reconstruction.
+				const bool broken = !std::isfinite(g_exposure_value) || g_exposure_value <= 0.0f;
+				if (!broken)
 					g_exposure_good = g_exposure_value;
 				// writing the value back does not help (the game keeps its state
 				// elsewhere and stays wrong until the next resize): count instead
@@ -1065,7 +1212,7 @@ ID3D11Texture2D *upscale(
 	}
 	static bool sweep_down = false;
 	const bool sweep_key = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-	if (sweep_key && !sweep_down && g_sweep < 0 && g_capture == 0)
+	if (hotkeys_enabled && sweep_key && !sweep_down && g_sweep < 0 && g_capture == 0)
 	{
 		g_sweep = 0;
 		g_sweep_count = 6;
@@ -1106,6 +1253,9 @@ ID3D11Texture2D *upscale(
 		*view = g_output_srv;
 		return g_output;
 	}
+#ifdef ACS_DEV
+	ProfileScope sharpen_time(context, ProfileStage::Sharpen);
+#endif
 	const float values[4] = { g_sharpness, 0, 0, 0 };
 	context->UpdateSubresource(g_constants, 0, nullptr, values, 0, 0);
 	context->CSSetShader(g_sharpen, nullptr, 0);
@@ -1204,9 +1354,177 @@ struct CleanState
 
 bool super_resolution() { return g_screen_width > g_width_render + 8; }
 
+#ifdef ACS_DEV
+std::wstring g_picture_label;
+unsigned g_picture_count = 0, g_picture_taken = 0, g_picture_wait = 0;
+int g_picture_pan = 0;
+unsigned g_picture_restore = 0;
+unsigned g_picture_pan_sent = 0;
+bool g_picture_pan_failed = false;
+bool g_picture_hud = false;
+bool g_picture_shadow = false;
+ID3D11Texture2D *g_picture_shadow_mask = nullptr;
+struct PicturePose { uint64_t frame; float eye[3], direction[3]; };
+std::vector<PicturePose> g_picture_poses;
+std::string g_picture_states;
+uint64_t g_picture_frame = ~0ull;
+
+bool picture_wanted()
+{
+	if (g_picture_count != 0)
+		return true;
+	if (g_profile_round >= 0 || g_variant >= 0 || g_capture != 0 || g_map_open)
+		return false;
+	static unsigned long long looked = 0;
+	const auto now = GetTickCount64();
+	if (now < looked + 1000)
+		return false;
+	looked = now;
+	const std::wstring path = g_dir + L"\\run_picture";
+	FILE *file = _wfopen(path.c_str(), L"r");
+	if (file == nullptr)
+		return false;
+	char name[48] = {}, extra[2] = {};
+	unsigned count = 0, original = 0, include_hud = 0;
+	int pan = 0;
+	const int fields = fscanf(file, "%47[a-zA-Z0-9_-] %u %u %d %u %1s", name, &count, &original, &pan, &include_hud, extra);
+	fclose(file);
+	DeleteFileW(path.c_str());
+	if (fields < 2 || fields > 5 || count < 3 || count > 64 || original > 1 || pan < -2 || pan > 2 ||
+		include_hud > 3 || (include_hud && !super_resolution()))
+	{
+		log_line("picture capture: rejected; expected label and 3..64 frames");
+		return false;
+	}
+	g_picture_label = L"picture_";
+	for (const char *p = name; *p != '\0'; ++p)
+		g_picture_label.push_back(static_cast<wchar_t>(*p));
+	g_picture_taken = 0;
+	g_picture_count = count;
+	g_picture_wait = 128; // settle at least four SR jitter cycles
+	g_picture_pan = pan;
+	g_picture_restore = 0;
+	g_picture_pan_sent = 0;
+	g_picture_pan_failed = false;
+	g_picture_hud = (include_hud & 1) != 0;
+	g_picture_shadow = (include_hud & 2) != 0;
+	g_picture_poses.clear();
+	g_picture_states = "upload_frame,draw_frame,eval_frame,mode,strength,mip,jitter_x,jitter_y,reset,foreground,native_x,native_y\n";
+	g_picture_frame = ~0ull;
+	g_picture_original.store(original != 0, std::memory_order_relaxed);
+	log_line("picture capture: started %s, %u matched post-effects frames, original=%u pan=%d", name, count, original, pan);
+	return true;
+}
+
+void picture_capture(ID3D11DeviceContext *context, ID3D11Resource *resource, ID3D11Texture2D *hud_layer = nullptr)
+{
+	const uint64_t frame = g_upload_frame.load(std::memory_order_relaxed);
+	const bool fresh_scene = g_temporal_seen + 2 >= g_frame ||
+		(g_cinematic_active.load() && g_cinematic_seen.load() + 2 >= g_frame);
+	if (g_picture_count == 0 || frame == g_picture_frame || g_map_open || !fresh_scene)
+		return;
+	g_picture_frame = frame;
+	DWORD foreground = 0;
+	GetWindowThreadProcessId(GetForegroundWindow(), &foreground);
+	if (foreground != GetCurrentProcessId() && g_picture_pan != 0)
+		return;
+	auto pan = [](int x) {
+		INPUT input = {};
+		input.type = INPUT_MOUSE;
+		input.mi.dx = x;
+		input.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
+		return SendInput(1, &input, sizeof(input)) == 1;
+	};
+	if (g_picture_restore != 0)
+	{
+		if (pan(-g_picture_pan))
+			--g_picture_restore;
+		if (g_picture_restore == 0)
+		{
+			log_line("picture capture: done %ls, %u frames; camera input restored", g_picture_label.c_str(), g_picture_taken);
+			g_picture_count = 0;
+			g_picture_original.store(false);
+		}
+		return;
+	}
+	if (g_picture_wait != 0)
+	{
+		--g_picture_wait;
+		return;
+	}
+	D3D11_TEXTURE2D_DESC desc;
+	static_cast<ID3D11Texture2D *>(resource)->GetDesc(&desc);
+	// A core starting at native resolution has not seen the stretch pass that
+	// discovers screen size. Its DLAA output already has the correct dimensions.
+	const UINT width = g_screen_width != 0 ? g_screen_width : g_width_render;
+	const UINT height = g_screen_height != 0 ? g_screen_height : g_height;
+	if (desc.Width != width || desc.Height != height || desc.SampleDesc.Count != 1)
+		return;
+	if (hud_layer != nullptr)
+	{
+		D3D11_TEXTURE2D_DESC resolved_desc;
+		hud_layer->GetDesc(&resolved_desc);
+		resolved_desc.SampleDesc = { 1, 0 };
+		resolved_desc.BindFlags = 0;
+		ID3D11Texture2D *resolved = nullptr;
+		if (SUCCEEDED(g_device->CreateTexture2D(&resolved_desc, nullptr, &resolved)))
+		{
+			context->ResolveSubresource(resolved, 0, hud_layer, 0, resolved_desc.Format);
+			capture_texture(context, resolved, static_cast<int>(g_picture_taken), (g_picture_label + L"_hud").c_str());
+			release(resolved);
+		}
+	}
+	if (g_picture_shadow && g_picture_shadow_mask != nullptr)
+		capture_texture(context, g_picture_shadow_mask, static_cast<int>(g_picture_taken), (g_picture_label + L"_shadow").c_str());
+	capture_texture(context, resource, static_cast<int>(g_picture_taken++), g_picture_label.c_str());
+	{
+		const std::lock_guard<std::mutex> lock(g_depth_mutex);
+		PicturePose pose = { frame };
+		std::memcpy(pose.eye, g_uploaded_eye, sizeof(pose.eye));
+		std::memcpy(pose.direction, g_uploaded_direction, sizeof(pose.direction));
+		g_picture_poses.push_back(pose);
+		char state[320];
+		snprintf(state, sizeof(state), "%llu,%llu,%llu,%d,%.4f,%.3f,%.6f,%.6f,%d,%d,%.6f,%.6f\n",
+			frame, g_frame, g_diagnostic_eval_frame, camera_mode(), projection_jitter_strength(frame), g_mip_offset,
+			g_diagnostic_eval_jitter[0], g_diagnostic_eval_jitter[1], g_diagnostic_eval_reset,
+			foreground == GetCurrentProcessId(), g_uploaded_native_jitter[0], g_uploaded_native_jitter[1]);
+		g_picture_states += state;
+	}
+	if (g_picture_pan != 0 && !g_picture_pan_failed)
+	{
+		if (pan(g_picture_pan)) ++g_picture_pan_sent;
+		else g_picture_pan_failed = true;
+	}
+	if (g_picture_taken == g_picture_count)
+	{
+		capture_write(context);
+		if (FILE *file = _wfopen((g_dir + L"\\capture\\" + g_picture_label + L"_camera.bin").c_str(), L"wb"))
+		{
+			fwrite(g_picture_poses.data(), sizeof(PicturePose), g_picture_poses.size(), file);
+			fclose(file);
+		}
+		if (FILE *file = _wfopen((g_dir + L"\\capture\\" + g_picture_label + L"_state.csv").c_str(), L"wb"))
+		{
+			fwrite(g_picture_states.data(), 1, g_picture_states.size(), file);
+			fclose(file);
+		}
+		if (g_picture_pan_sent != 0)
+		{
+			g_picture_restore = g_picture_pan_sent;
+			log_line("picture capture: restoring camera after %ls", g_picture_label.c_str());
+			return;
+		}
+		log_line("picture capture: done %ls, %u frames, %ux%u format %u", g_picture_label.c_str(),
+			g_picture_taken, desc.Width, desc.Height, desc.Format);
+		g_picture_count = 0;
+		g_picture_original.store(false, std::memory_order_relaxed);
+	}
+}
+#endif
+
 // The temporal draw. DLAA: DLSS writes its target. Super resolution: the frame
 // passes through for the game's post processing, DLSS runs before the HUD.
-bool run(ID3D11DeviceContext *context)
+bool run(ID3D11DeviceContext *context, bool cinematic = false)
 {
 	if (g_depth_srv == nullptr || g_depth_frame + 2 < g_frame || g_fxaa_frame != g_frame || g_pass_copy == nullptr || !init(context))
 		return false;
@@ -1217,7 +1535,7 @@ bool run(ID3D11DeviceContext *context)
 	context->PSGetConstantBuffers(7, 1, &temporal);
 	{
 		ID3D11ShaderResourceView *marks = nullptr;
-		context->PSGetShaderResources(2, 1, &marks);
+		if (!cinematic) context->PSGetShaderResources(2, 1, &marks);
 		release(g_marks);
 		g_marks = marks;
 		if (marks != nullptr)
@@ -1242,7 +1560,10 @@ bool run(ID3D11DeviceContext *context)
 		if (target_desc.Width == color_desc.Width)
 		{
 			g_width_render = color_desc.Width;
-			read_jitter(context, color_desc.Width, color_desc.Height);
+			if (cinematic)
+				g_jitter[0][0] = g_jitter[0][1] = 0.0f;
+			else
+				read_jitter(context, color_desc.Width, color_desc.Height);
 			if (super_resolution())
 			{
 				if (g_temporal_copy == nullptr)
@@ -1256,7 +1577,12 @@ bool run(ID3D11DeviceContext *context)
 				}
 				if (g_temporal_copy != nullptr && color_desc.Format == target_desc.Format && color != target)
 				{
+#ifdef ACS_DEV
+					ProfileScope copy_time(context, ProfileStage::Copy);
+#endif
 					context->CopyResource(g_temporal_copy, temporal);
+					g_temporal_copy_compensated = !original_shadows() &&
+						temporal_upload(t_draw_frame, g_temporal_copy_shift[0], g_temporal_copy_shift[1]);
 					context->CopyResource(target, color);
 					g_temporal_frame = g_frame;
 					done = true;
@@ -1264,12 +1590,16 @@ bool run(ID3D11DeviceContext *context)
 			}
 			else
 			{
+				g_temporal_copy_compensated = false;
 				CleanState clean(context);
 				ID3D11ShaderResourceView *view = nullptr;
 				ID3D11Texture2D *result = clean.context == nullptr ? nullptr :
 					upscale(context, color, temporal, color_desc.Width, color_desc.Height, &view);
 				if (result != nullptr)
 				{
+#ifdef ACS_DEV
+					ProfileScope copy_time(context, ProfileStage::Copy);
+#endif
 					context->CopyResource(target, result);
 					done = true;
 				}
@@ -1301,7 +1631,40 @@ struct HudRedirect
 	D3D11_RECT game_scissor = {}, scissor = {};
 	bool scissored = false;
 	uint64_t frame = 0;
+	ID3D11Buffer *vs_camera = nullptr, *ps_camera = nullptr;
+	ID3D11Buffer *vs_camera_override = nullptr, *ps_camera_override = nullptr; // borrowed from cache
 } g_hud;
+
+struct HudCamera
+{
+	ID3D11Buffer *buffer = nullptr;
+	uint64_t revision = 0;
+};
+std::unordered_map<uint64_t, HudCamera> g_hud_cameras;
+
+ID3D11Buffer *unjittered_hud_camera(ID3D11DeviceContext *context, ID3D11Buffer *source)
+{
+	CameraUpload upload = {};
+	const uint64_t key = reinterpret_cast<uint64_t>(source);
+	if (source == nullptr || !camera_upload(key, upload) || upload.frame != g_frame || !upload.corrected)
+		return nullptr;
+	HudCamera &camera = g_hud_cameras[key];
+	if (camera.buffer == nullptr)
+	{
+		D3D11_BUFFER_DESC desc = {};
+		desc.ByteWidth = sizeof(upload.original);
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+		if (FAILED(g_device->CreateBuffer(&desc, nullptr, &camera.buffer)))
+			return nullptr;
+	}
+	if (camera.revision != upload.revision)
+	{
+		context->UpdateSubresource(camera.buffer, 0, nullptr, upload.original, 0, 0);
+		camera.revision = upload.revision;
+	}
+	return camera.buffer;
+}
 
 void release_hud()
 {
@@ -1312,6 +1675,11 @@ void release_hud()
 	release(g_hud.depth);
 	release(g_hud.game_rtv);
 	release(g_hud.game_dsv);
+	release(g_hud.vs_camera);
+	release(g_hud.ps_camera);
+	for (auto &entry : g_hud_cameras)
+		release(entry.second.buffer);
+	g_hud_cameras.clear();
 	g_hud.width = g_hud.height = 0;
 	g_hud.bound = false;
 }
@@ -1321,6 +1689,25 @@ void restore_hud(ID3D11DeviceContext *context)
 	if (!g_hud.bound)
 		return;
 	g_hud.bound = false;
+	if (g_hud.vs_camera != nullptr)
+	{
+		ID3D11Buffer *current = nullptr;
+		context->VSGetConstantBuffers(2, 1, &current);
+		if (current == g_hud.vs_camera_override)
+			context->VSSetConstantBuffers(2, 1, &g_hud.vs_camera);
+		release(current);
+	}
+	if (g_hud.ps_camera != nullptr)
+	{
+		ID3D11Buffer *current = nullptr;
+		context->PSGetConstantBuffers(2, 1, &current);
+		if (current == g_hud.ps_camera_override)
+			context->PSSetConstantBuffers(2, 1, &g_hud.ps_camera);
+		release(current);
+	}
+	g_hud.vs_camera_override = g_hud.ps_camera_override = nullptr;
+	release(g_hud.vs_camera);
+	release(g_hud.ps_camera);
 	ID3D11RenderTargetView *current = nullptr;
 	context->OMGetRenderTargets(1, &current, nullptr);
 	if (current == g_hud.rtv)
@@ -1445,6 +1832,24 @@ bool redirect_hud(ID3D11DeviceContext *context)
 			dsv = nullptr;
 			context->OMSetRenderTargets(1, &g_hud.rtv, g_hud.dsv);
 			context->RSSetViewports(1, &g_hud.viewport);
+			// HUD vertex and pixel shaders share scene cb2. Projection sampling
+			// must affect geometry only; restore this buffer binding after the draw.
+			context->VSGetConstantBuffers(2, 1, &g_hud.vs_camera);
+			context->PSGetConstantBuffers(2, 1, &g_hud.ps_camera);
+			if (ID3D11Buffer *camera = unjittered_hud_camera(context, g_hud.vs_camera))
+			{
+				g_hud.vs_camera_override = camera;
+				context->VSSetConstantBuffers(2, 1, &camera);
+			}
+			else
+				release(g_hud.vs_camera);
+			if (ID3D11Buffer *camera = unjittered_hud_camera(context, g_hud.ps_camera))
+			{
+				g_hud.ps_camera_override = camera;
+				context->PSSetConstantBuffers(2, 1, &camera);
+			}
+			else
+				release(g_hud.ps_camera);
 			if (g_hud.scissored)
 				context->RSSetScissorRects(1, &g_hud.scissor);
 			g_hud.bound = true;
@@ -1461,6 +1866,22 @@ bool redirect_hud(ID3D11DeviceContext *context)
 // and blend the HUD over that. The game's own draw still runs, unused.
 void before_hud(ID3D11DeviceContext *context)
 {
+#ifdef ACS_DEV
+	const bool picture = picture_wanted();
+	if (picture && !super_resolution())
+	{
+		ID3D11RenderTargetView *target = nullptr;
+		context->OMGetRenderTargets(1, &target, nullptr);
+		if (target != nullptr)
+		{
+			ID3D11Resource *resource = nullptr;
+			target->GetResource(&resource);
+			picture_capture(context, resource);
+			release(resource);
+			release(target);
+		}
+	}
+#endif
 	if (!super_resolution() || g_final == nullptr)
 		return;
 	const bool scene_drawn = g_temporal_frame == g_frame;
@@ -1495,6 +1916,18 @@ void before_hud(ID3D11DeviceContext *context)
 			}
 			if (ready)
 			{
+#ifdef ACS_DEV
+				if (picture && !g_picture_hud)
+				{
+					ID3D11Resource *resource = nullptr;
+					view->GetResource(&resource);
+					picture_capture(context, resource);
+					release(resource);
+				}
+#endif
+#ifdef ACS_DEV
+				ProfileScope hud_time(context, ProfileStage::Hud);
+#endif
 				// the HUD drawn at screen size, when its draws were redirected this frame
 				ID3D11ShaderResourceView *const inputs[2] = { view, g_hud.frame == g_frame && g_hud.srv ? g_hud.srv : hud };
 				context->CSSetShader(g_compose, nullptr, 0);
@@ -1504,6 +1937,10 @@ void before_hud(ID3D11DeviceContext *context)
 				context->Dispatch((g_out_width + 7) / 8, (g_out_height + 7) / 8, 1);
 				g_final_frame = g_frame;
 				context->ClearState();
+#ifdef ACS_DEV
+				if (picture && g_picture_hud)
+					picture_capture(context, g_final, g_hud.layer);
+#endif
 			}
 			release(plain);
 		}
@@ -1552,12 +1989,18 @@ bool at_stretch(ID3D11DeviceContext *context)
 					upscale(context, from, g_temporal_copy, b.Width, b.Height, &upscaled);
 				if (result != nullptr)
 				{
+#ifdef ACS_DEV
+					ProfileScope copy_time(context, ProfileStage::Copy);
+#endif
 					context->CopyResource(to, result);
 					replaced = true;
 				}
 			}
 			if (g_final_frame == g_frame && b.Width == g_out_width && b.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
 			{
+#ifdef ACS_DEV
+				ProfileScope copy_time(context, ProfileStage::Copy);
+#endif
 				context->CopyResource(to, g_final);
 				replaced = true;
 			}
@@ -1571,6 +2014,16 @@ bool at_stretch(ID3D11DeviceContext *context)
 }
 
 // Which of the passes have been met, and when.
+#include "exposure_reset.h"
+#include "character_runtime.h"
+#ifdef ACS_DEV
+#include "cinematic_probe.h"
+#include "character_probe.h"
+#endif
+#include "character_motion.h"
+#include "video_vsr.h"
+#include "cinematic.h"
+
 void note(int what, const char *name)
 {
 	static unsigned seen = 0;
@@ -1585,6 +2038,10 @@ bool handle(ID3D11DeviceContext *context, uint32_t hash)
 {
 	if (hash == kExposureHash)
 	{
+#ifdef ACS_DEV
+		probe_exposure_history(context);
+#endif
+		reset_exposure_history(context);
 		ID3D11RenderTargetView *target = nullptr;
 		context->OMGetRenderTargets(1, &target, nullptr);
 		if (target != nullptr)
@@ -1620,6 +2077,22 @@ bool handle(ID3D11DeviceContext *context, uint32_t hash)
 			context->PSGetConstantBuffers(2, 1, &constants);
 			if (constants != nullptr)
 			{
+				CameraUpload upload = {};
+				const bool have_upload = (!original_shadows() || observe_original_camera()) &&
+					camera_upload(reinterpret_cast<uint64_t>(constants), upload);
+				const bool adjusted = !original_shadows() &&
+					!camera_correction_disabled() &&
+					have_upload && upload.frame == t_draw_frame && upload.corrected;
+				g_uploaded_motion_shift[0] = adjusted ? upload.extra_x : 0.0f;
+				g_uploaded_motion_shift[1] = adjusted ? upload.extra_y : 0.0f;
+				g_uploaded_motion_projection = adjusted && upload.projection && upload.native_valid;
+				g_uploaded_motion_frame = upload.frame;
+				g_uploaded_native_jitter[0] = upload.native_x;
+				g_uploaded_native_jitter[1] = upload.native_y;
+#ifdef ACS_DEV
+				std::memcpy(g_uploaded_eye, upload.eye, sizeof(g_uploaded_eye));
+				std::memcpy(g_uploaded_direction, upload.direction, sizeof(g_uploaded_direction));
+#endif
 				D3D11_BUFFER_DESC desc;
 				constants->GetDesc(&desc);
 				if (g_pass_copy == nullptr && desc.ByteWidth >= 31 * 16)
@@ -1669,13 +2142,36 @@ bool handle(ID3D11DeviceContext *context, uint32_t hash)
 	{
 		note(1, "FXAA pass");
 		g_fxaa_seen = g_frame;
+		// Maps and loading screens also rebuild their scene targets, but omit TAA.
+		// Observe the actual FXAA input instead of waiting for a temporal resolve.
+		ID3D11ShaderResourceView *scene = nullptr;
+		context->PSGetShaderResources(0, 1, &scene);
+		if (scene != nullptr)
+		{
+			D3D11_SHADER_RESOURCE_VIEW_DESC view;
+			scene->GetDesc(&view);
+			if (view.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D)
+			{
+				ID3D11Resource *resource = nullptr;
+				scene->GetResource(&resource);
+				D3D11_TEXTURE2D_DESC desc;
+				static_cast<ID3D11Texture2D *>(resource)->GetDesc(&desc);
+				g_fxaa_width = desc.Width >> view.Texture2D.MostDetailedMip;
+				g_fxaa_height = desc.Height >> view.Texture2D.MostDetailedMip;
+				g_fxaa_size_frame = g_frame;
+				release(resource);
+			}
+			release(scene);
+		}
 	}
 	for (uint32_t taa : kTaaHashes)
 		if (hash == taa)
 		{
 			note(2, "temporal pass");
 			g_temporal_seen = g_frame;
+			if (g_cinematic_active.exchange(false)) g_camera_reset_frame.store(g_frame);
 		}
+	if (hash == kFxaaHash && g_enabled && !g_failed && cinematic_resolve(context)) return true;
 	if (!g_enabled || g_failed || !g_depth_known)
 		return false;
 	if (hash == kHudHash)
@@ -1702,6 +2198,9 @@ bool handle(ID3D11DeviceContext *context, uint32_t hash)
 			static_cast<ID3D11Texture2D *>(to)->GetDesc(&b);
 			if (a.Width == b.Width && a.Height == b.Height && a.Format == b.Format && from != to)
 			{
+#ifdef ACS_DEV
+				ProfileScope copy_time(context, ProfileStage::Copy);
+#endif
 				context->CopyResource(to, from);
 				g_fxaa_frame = g_frame;
 				copied = true;
@@ -1845,6 +2344,43 @@ int *game_resolution()
 	return value;
 }
 
+struct ResolutionRequest
+{
+	int *address = nullptr;
+	int width = 0, height = 0;
+};
+ResolutionRequest g_resolution_request;
+std::mutex g_resolution_mutex;
+std::atomic<bool> g_resolution_pending{ false };
+
+void request_game_resolution(int *value, int width, int height)
+{
+	if (value == nullptr || width < 640 || width > 7680 || height < 360 || height > 4320) return;
+	const std::lock_guard<std::mutex> lock(g_resolution_mutex);
+	g_resolution_request = { value, width, height };
+	g_resolution_pending.store(true, std::memory_order_release);
+}
+
+// Resolution requests originate during rendering. Commit them only at the
+// primary swapchain's Present, after the frame's draw calls have completed.
+void commit_game_resolution()
+{
+	if (!g_resolution_pending.load(std::memory_order_acquire)) return;
+	const std::lock_guard<std::mutex> lock(g_resolution_mutex);
+	const ResolutionRequest request = g_resolution_request;
+	if (request.address != nullptr && request.address == game_resolution())
+	{
+		request.address[0] = request.width;
+		request.address[1] = request.height;
+		g_exposure_transition = { request.width, request.height, GetTickCount64(), true };
+		g_exposure_reset_requested = false; // Cancel a reset for the previous size.
+		g_exposure_bad = 0;
+		log_line("preset: committed at Present -> %dx%d, ms=%llu", request.width, request.height, GetTickCount64());
+	}
+	g_resolution_request = {};
+	g_resolution_pending.store(false, std::memory_order_release);
+}
+
 float g_choices_applied = 0.0f;
 // Writing the size straight from some sizes left the game without its ambient
 // light; going from the half size never did. So every change goes through it.
@@ -1867,51 +2403,96 @@ void switch_to(Host *host, int *value, int width, int height, int patience)
 		g_next_height = height;
 		g_next_since = GetTickCount64();
 		g_rebuilt_at = 0;
-		value[0] = half;
-		value[1] = static_cast<int>(half * host->extra[3] / screen + 0.5f);
+		request_game_resolution(value, half, static_cast<int>(half * host->extra[3] / screen + 0.5f));
 		return;
 	}
-	value[0] = width;
-	value[1] = height;
+	request_game_resolution(value, width, height);
 }
 
-// The map draws its 3D city without the temporal pass, so DLSS cannot upscale
-// it: it runs at full resolution instead. It is told from other frames without
-// that pass (pause menu, loading) by its very many draws.
+// Non-gameplay screens use full resolution. Live cinematics keep the supported
+// DLSS resolve, which becomes native DLAA instead of low-resolution SR.
+// Playback can have only a few UI draws and no FXAA, unlike the map or menus.
 bool g_map = false;
 int g_before_map[2] = {};
+// Video can resize without drawing the 3D lighting targets. Warm a supported
+// scene through half size before keeping native DLAA after such a direct jump.
+bool g_playback_lighting_pending = false;
 
 void watch_map(Host *host, int *value)
 {
 	static unsigned long long frame = 0;
-	static unsigned draws = 0, map_frames = 0, game_frames = 0;
+	static unsigned draws = 0, map_frames = 0, game_frames = 0, perspective_frames = 0;
 	if (g_frame == frame)
 	{
 		++draws;
 		return;
 	}
-	const bool temporal = g_temporal_seen == frame;
-	// the map (very many draws), the title and the loading room (FXAA only)
-	map_frames = !temporal && (draws > 1500 || g_fxaa_seen == frame) ? map_frames + 1 : 0;
+	const bool native_temporal = g_temporal_seen == frame;
+	const bool loading = !native_temporal && g_loading_seen[0] == frame &&
+		g_loading_seen[1] == frame && g_loading_seen[2] == frame;
+	const bool perspective = g_cinematic_seen == frame;
+	const bool cinematic = !native_temporal && !loading && perspective;
+	const bool temporal = native_temporal;
+	const bool playback = !temporal && g_fxaa_seen != frame && draws <= 128;
+#ifdef ACS_DEV
+	static unsigned long long sample_at = 0;
+	if (GetTickCount64() < g_screen_trace_until && GetTickCount64() >= sample_at)
+	{
+		sample_at = GetTickCount64() + 250;
+		log_line("menu sample: ms=%llu frame=%llu draws=%u taa=%d fxaa=%d evaluated=%d map=%d game=%dx%d seen=%u next=%d fxaa_size=%ux%u",
+			GetTickCount64(),
+			frame, draws, temporal, g_fxaa_seen == frame, g_last_eval == frame, g_map,
+			value ? value[0] : 0, value ? value[1] : 0, g_width_render, g_next_width, g_fxaa_width, g_fxaa_height);
+	}
+#endif
+	// Debounce every unsupported path, including low-draw playback without FXAA.
+	// Supported in-engine cinematics use the same native size policy, while
+	// their perspective DLSS resolve remains active (DLAA at the native size).
+	map_frames = !temporal ? map_frames + 1 : 0;
 	game_frames = temporal ? game_frames + 1 : 0;
+	perspective_frames = !native_temporal && perspective ? perspective_frames + 1 : 0;
 	frame = g_frame;
 	draws = 1;
 	if (value == nullptr || host->extra[2] < 1280.0f)
 		return;
 	const int screen = static_cast<int>(host->extra[2]);
+	if (g_map && g_playback_lighting_pending && perspective_frames >= 10 &&
+		g_next_width == 0 && value[0] == screen && g_enabled)
+	{
+		g_playback_lighting_pending = false;
+		g_next_width = screen; g_next_height = static_cast<int>(host->extra[3]);
+		g_next_since = GetTickCount64(); g_rebuilt_at = 0;
+		g_switched_ms = g_next_since; g_exposure_heals = 0;
+		const int half = preset_width(screen,3);
+		request_game_resolution(value,half,static_cast<int>(half*host->extra[3]/screen+0.5f));
+		log_line("playback to 3D: rebuilding lighting through half resolution before native DLAA");
+		return;
+	}
 	if (!g_map && map_frames >= 10 && value[0] < screen && g_next_width == 0 && g_enabled)
 	{
 		g_map = g_map_open = true;
 		g_before_map[0] = value[0];
 		g_before_map[1] = value[1];
-		log_line("no temporal pass: %dx%d -> full resolution", value[0], value[1]);
+		log_line("native fallback%s: %dx%d -> full resolution", loading ? " (loading room)" : cinematic ? " (live cutscene DLAA)" : playback ? " (playback/UI)" : "", value[0], value[1]);
 		g_switched_ms = GetTickCount64();
 		g_exposure_heals = 0;
-		switch_to(host, value, screen, static_cast<int>(host->extra[3]), 20);
+#ifdef ACS_DEV
+		g_screen_trace_until = GetTickCount64() + 5000;
+#endif
+		if (playback)
+		{
+			// No FXAA targets or scene lighting are being produced here, so an
+			// intermediate 3D-target rebuild cannot be observed. Queue native
+			// directly; resuming a scene restores SR through the normal settle.
+			g_playback_lighting_pending = true;
+			request_game_resolution(value, screen, static_cast<int>(host->extra[3]));
+		}
+		else switch_to(host, value, screen, static_cast<int>(host->extra[3]), 20);
 	}
-	else if (g_map && game_frames >= 10)
+	else if (g_map && game_frames >= 10 && g_next_width == 0)
 	{
 		g_map = g_map_open = false;
+		g_playback_lighting_pending = false; // Gameplay restoration already warms its lighting.
 		log_line("temporal pass again: back to %dx%d", g_before_map[0], g_before_map[1]);
 		g_switched_ms = GetTickCount64();
 		g_exposure_heals = 0;
@@ -2026,8 +2607,7 @@ bool switch_test(Host *host, int *value)
 		log_line("switch test: step %d, %d -> %d%s", g_switch_step, value[0], width, g_switches[g_switch_step] < 0 ? " direct" : "");
 		if (g_switches[g_switch_step] < 0)
 		{
-			value[0] = width;
-			value[1] = height;
+			request_game_resolution(value, width, height);
 		}
 		else
 			switch_to(host, value, width, height, 90);
@@ -2114,36 +2694,233 @@ void perf_test(Host *host)
 	}
 }
 
+// Development control, using the same Host choice and checked resize path as
+// the overlay. No UI input, capture, loader change or game restart is needed.
+int g_command_preset = 0;
+void camera_command(Host *host)
+{
+	static int pending = -1;
+	if (pending >= 0 && host->frame >= g_full_camera_from.load() && g_last_eval == host->frame)
+	{
+		bool ready = pending < 2 || !super_resolution();
+		{
+			const std::lock_guard<std::mutex> lock(g_depth_mutex);
+			ready |= g_uploaded_motion_projection;
+		}
+		if (ready)
+		{
+			log_line("camera command: settled %d", pending);
+			pending = -1;
+		}
+	}
+	static unsigned long long looked = 0;
+	const auto now = GetTickCount64();
+	if (now < looked + 250 || g_profile_round >= 0 || g_picture_count != 0 || g_next_width != 0)
+		return;
+	looked = now;
+	const std::wstring path = g_dir + L"\\run_camera_mode";
+	FILE *file = _wfopen(path.c_str(), L"r");
+	if (file == nullptr)
+		return;
+	int mode = -1;
+	char extra[2] = {};
+	const int fields = fscanf(file, "%d %1s", &mode, extra);
+	fclose(file);
+	DeleteFileW(path.c_str());
+	if (fields != 1 || mode < 0 || mode > 3)
+	{
+		log_line("camera command: rejected; expected 0 through 3");
+		return;
+	}
+	g_camera_mode.store(mode);
+	g_full_camera_from.store(host->frame + 1);
+	g_camera_reset_frame.store(host->frame + 1);
+	for (auto &readback : g_readback_pass) readback = 0;
+	g_pass_count = 0;
+	pending = mode;
+	log_line("camera command: requested %d, activates frame %llu", mode, host->frame + 1);
+}
+
+void mip_command()
+{
+	if (g_picture_count != 0 || g_profile_round >= 0) return;
+	static ULONGLONG looked = 0;
+	if (GetTickCount64() < looked + 250) return;
+	looked = GetTickCount64();
+	const std::wstring path = g_dir + L"\\run_mip_offset";
+	FILE *file = _wfopen(path.c_str(), L"r");
+	if (file == nullptr) return;
+	float value = 0;
+	char extra[2] = {};
+	const int fields = fscanf(file, "%f %1s", &value, extra);
+	fclose(file);
+	DeleteFileW(path.c_str());
+	if (fields == 1 && std::isfinite(value) && value >= -2 && value <= 2)
+	{
+		g_mip_offset = value;
+		log_line("mip command: set %.3f", value);
+	}
+	else log_line("mip command: rejected");
+}
+
+void jitter_strength_command(Host *host)
+{
+	if (g_picture_count != 0 || g_profile_round >= 0) return;
+	static ULONGLONG looked = 0;
+	if (GetTickCount64() < looked + 250) return;
+	looked = GetTickCount64();
+	const std::wstring path = g_dir + L"\\run_jitter_strength";
+	FILE *file = _wfopen(path.c_str(), L"r");
+	if (file == nullptr) return;
+	float value = 0;
+	char extra[2] = {};
+	const int fields = fscanf(file, "%f %1s", &value, extra);
+	fclose(file);
+	DeleteFileW(path.c_str());
+	if (fields == 1 && std::isfinite(value) && value >= 0.1f && value <= 1)
+	{
+		set_projection_jitter_strength(host->frame + 1, value);
+		g_camera_reset_frame.store(host->frame + 1);
+		log_line("jitter strength command: set %.3f", value);
+	}
+	else log_line("jitter strength command: rejected");
+}
+
+void specular_command()
+{
+	if (g_picture_count != 0 || g_profile_round >= 0) return;
+	static ULONGLONG looked = 0;
+	if (GetTickCount64() < looked + 250) return;
+	looked = GetTickCount64();
+	const std::wstring path = g_dir + L"\\run_specular_aa";
+	FILE *file = _wfopen(path.c_str(), L"r");
+	if (file == nullptr) return;
+	int value = -1;
+	char extra[2] = {};
+	const int fields = fscanf(file, "%d %1s", &value, extra);
+	fclose(file);
+	DeleteFileW(path.c_str());
+	if (fields == 1 && (value == 0 || value == 1))
+	{
+		g_specular_aa_enabled.store(value != 0);
+		log_line("specular command: set %d", value);
+	}
+	else log_line("specular command: rejected (fields %d, value %d)", fields, value);
+}
+
+void preset_command(Host *host, const int *value)
+{
+	const auto now = GetTickCount64();
+	if (g_command_preset != 0 && value != nullptr && g_next_width == 0 &&
+		g_temporal_seen + 2 >= host->frame && now >= g_switched_ms + 1500)
+	{
+		const int width = preset_width(static_cast<int>(host->extra[2]), g_command_preset - 1);
+		if (value[0] == width && g_width_render == static_cast<UINT>(width))
+		{
+			log_line("preset command: settled %d, %dx%d", g_command_preset, value[0], value[1]);
+			g_command_preset = 0;
+		}
+	}
+	static unsigned long long looked = 0;
+	if (now < looked + 250)
+		return;
+	looked = now;
+	if (value == nullptr || host->extra[2] < 1280 || g_map || g_next_width != 0 ||
+		g_temporal_seen + 2 < host->frame || g_profile_round >= 0 || g_profile_draining ||
+		g_perf_step >= 0 || g_auto != 0 || g_switch_step >= 0 || g_variant >= 0 || g_picture_count != 0)
+		return;
+	const std::wstring path = g_dir + L"\\run_preset";
+	FILE *file = _wfopen(path.c_str(), L"r");
+	if (file == nullptr)
+		return;
+	int requested = 0;
+	char extra[2] = {};
+	const int fields = fscanf(file, "%d %1s", &requested, extra);
+	fclose(file);
+	if (!DeleteFileW(path.c_str()))
+		return;
+	if (fields != 1 || requested < 1 || requested > 5)
+	{
+		log_line("preset command: rejected; expected one integer from 1 to 5");
+		return;
+	}
+	host->extra[0] = static_cast<float>(requested);
+	host->extra[1] += 1.0f;
+	g_command_preset = requested;
+	// Same public ReShade API and registered loader module used by the overlay.
+	using SetConfig = void (*)(void *, void *, const char *, const char *, const char *);
+	const auto save = reinterpret_cast<SetConfig>(GetProcAddress(GetModuleHandleW(L"dxgi.dll"), "ReShadeSetConfigValue"));
+	const HMODULE loader = GetModuleHandleW(L"acsdlss.addon64");
+	if (save != nullptr && loader != nullptr)
+	{
+		const char text[2] = { static_cast<char>('0' + requested), '\0' };
+		save(loader, nullptr, "ACSDLSS", "Quality", text);
+	}
+	log_line("preset command: requested %d, config saved=%d", requested, save != nullptr && loader != nullptr);
+}
+
 #endif
 void apply_preset(Host *host)
 {
 	int *value = game_resolution();
+	if (g_resolution_pending.load(std::memory_order_acquire))
+		return; // Preserve ownership until Present commits the pending request.
+#ifdef ACS_DEV
+	camera_command(host);
+	mip_command();
+	jitter_strength_command(host);
+	specular_command();
+	preset_command(host, value);
+#endif
 	host->extra[4] = value != nullptr ? static_cast<float>(value[0]) : 0.0f;
 	// negative while a switch is under way (and a moment after): the overlay
 	// then holds its resolution list
-	if (g_next_width != 0 || (host->extra[1] != g_choices_applied && g_temporal_seen + 2 >= g_frame))
+	if (g_next_width != 0 || (host->extra[1] != g_choices_applied &&
+		(g_temporal_seen + 2 >= g_frame || g_cinematic_seen + 2 >= g_frame)))
 		g_switched_ms = GetTickCount64();
 	const bool switching = g_switched_ms != 0 && GetTickCount64() < g_switched_ms + 1500;
 	host->extra[5] = value == nullptr ? 0.0f : static_cast<float>(switching ? -value[1] : value[1]);
 	watch_map(host, value);
-	// second step once the game has drawn a few frames at the half size
-	if (g_next_width != 0 && g_rebuilt_at == 0 && value != nullptr && g_width_render == static_cast<UINT>(value[0]) &&
-		g_temporal_seen + 1 >= g_frame)
+	// The intermediate targets must really exist, including on screens without
+	// TAA. Preserve the lighting settle interval after observing that rebuild.
+	if (g_next_width != 0 && g_rebuilt_at == 0 && value != nullptr && !g_resolution_pending.load(std::memory_order_acquire) &&
+		g_fxaa_size_frame + 1 >= g_frame && g_fxaa_size_frame != ~0ull &&
+		g_fxaa_width == static_cast<UINT>(value[0]) && g_fxaa_height == static_cast<UINT>(value[1]))
 	{
 		g_rebuilt_at = g_frame;
 		g_rebuilt_since = GetTickCount64();
+#ifdef ACS_DEV
+		log_line("preset: intermediate targets ready at %ux%u, ms=%llu, temporal=%d", g_fxaa_width, g_fxaa_height,
+			g_rebuilt_since, g_temporal_seen + 1 >= g_frame);
+#endif
 	}
 	if (value != nullptr && g_next_width != 0 && ((g_rebuilt_at != 0 && g_frame >= g_rebuilt_at + 75 && GetTickCount64() >= g_rebuilt_since + 2500) ||
 		GetTickCount64() >= g_next_since + 12000))
 	{
 		log_line("preset: second step -> %dx%d", g_next_width, g_next_height);
-		value[0] = g_next_width;
-		value[1] = g_next_height;
+		request_game_resolution(value, g_next_width, g_next_height);
 		g_next_width = 0;
 		return;
 	}
+	if (g_enabled && !g_failed && !g_playback_lighting_pending && g_device != nullptr && g_next_width == 0 && value != nullptr &&
+		exposure_transition_ready(g_exposure_transition, GetTickCount64(), g_frame, g_fxaa_size_frame,
+			g_fxaa_width, g_fxaa_height, value[0], value[1]))
+	{
+		g_exposure_transition.pending = false;
+		g_exposure_reset_requested = true;
+		log_line("exposure recovery: new %dx%d targets confirmed; scheduling one adaptation reset", value[0], value[1]);
+	}
 	if (g_exposure_bad > 60 && g_next_width == 0 && value != nullptr && g_exposure_heals < 3 && host->extra[2] >= 1280.0f)
 	{
+		if (g_exposure_reset_at < g_switched_ms)
+		{
+			g_exposure_reset_requested = true;
+			g_exposure_reset_at = GetTickCount64();
+			g_exposure_bad = 0;
+			log_line("exposure recovery: trying adaptation-history reset before another resize");
+			return;
+		}
+		if (GetTickCount64() < g_exposure_reset_at + 2000) return;
 		++g_exposure_heals;
 		g_exposure_bad = 0;
 		const int screen = static_cast<int>(host->extra[2]);
@@ -2154,8 +2931,7 @@ void apply_preset(Host *host)
 		g_next_height = value[1];
 		g_next_since = GetTickCount64();
 		g_rebuilt_at = 0;
-		value[0] = other;
-		value[1] = static_cast<int>(other * host->extra[3] / screen + 0.5f);
+		request_game_resolution(value, other, static_cast<int>(other * host->extra[3] / screen + 0.5f));
 		return;
 	}
 #ifdef ACS_DEV
@@ -2164,7 +2940,8 @@ void apply_preset(Host *host)
 #else
 #endif
 	// only while the scene runs, and once per choice: the game's menu stays in charge
-	if (g_map || g_next_width != 0 || value == nullptr || host->extra[1] == g_choices_applied || g_temporal_seen + 2 < g_frame)
+	if (g_map || g_next_width != 0 || value == nullptr || host->extra[1] == g_choices_applied ||
+		g_temporal_seen == 0 || (g_temporal_seen + 2 < g_frame && g_cinematic_seen + 2 < g_frame))
 		return;
 	const int preset = static_cast<int>(host->extra[0]) - 1;
 	if (preset < 0 || preset > 4 || host->extra[2] < 1280.0f)
@@ -2181,11 +2958,195 @@ void apply_preset(Host *host)
 }
 
 // The passes that rebuild a pixel's position from depth to look it up in the sun
-// shadow maps. The game's matrices know its own jitter but not our viewport
-// offset, so shadows flickered with a large one. These passes get a depth with
-// the offset taken out again; everything else keeps the real one.
-const uint32_t kShadowPasses[] = { 0x4b32df80, 0xa078f0e9, 0x65f0db24, 0x3b398cc9, 0x820825e8, 0x51f0a29e, 0x7294c633, 0x2c9ab6f4 };
+// shadow maps. Passes with corrected camera uploads already reconstruct the
+// right position. Remaining passes get depth with the added offset removed;
+// everything else keeps the actual scene depth.
 constexpr UINT kShadowSlots = 16;
+struct ShadowPass
+{
+	uint32_t hash;
+	UINT resources; // declared pixel-shader SRVs within the slots inspected here
+};
+constexpr ShadowPass kShadowPasses[] = {
+	{ 0x4b32df80, 0x0001 },
+	{ 0xa078f0e9, 0x0027 },
+	{ 0x65f0db24, 0x0100 },
+	{ 0x3b398cc9, 0x0003 },
+	{ 0x820825e8, 0x0000 }, // sets alpha, reads no textures
+	{ 0x51f0a29e, 0x0100 },
+	{ 0x7294c633, 0x713f },
+	{ 0x2c9ab6f4, 0x0001 },
+};
+
+// Reconstruct sun-shadow rays in the actual jittered depth grid. Moving depth
+// to the old grid also leaves the resulting shadow mask in that old grid.
+const char kShadowRaySource[] = R"(
+cbuffer ShadowRayOffset : register(b13) { float2 ClipOffset; float2 Padding; };
+struct Input { float3 position : POSITION; float2 uv : TEXCOORD0; };
+struct Output {
+    float4 position : SV_Position;
+    float4 ray : TEXCOORD0;
+    float2 uv : TEXCOORD1;
+};
+Output vs(Input input) {
+    Output result;
+    result.position = float4(input.position, 1);
+    result.ray = float4(input.position.xy + ClipOffset, input.position.z, 1);
+    result.uv = input.uv;
+    return result;
+}
+)";
+ID3D11VertexShader *g_shadow_ray_vs = nullptr;
+ID3D11Buffer *g_shadow_ray_constants = nullptr;
+uint64_t g_shadow_ray_frame = ~0ull;
+struct ShadowRayOverride
+{
+	ID3D11VertexShader *shader = nullptr;
+	ID3D11Buffer *constants = nullptr;
+	bool bound = false;
+} g_shadow_ray_override;
+
+void restore_shadow_rays(ID3D11DeviceContext *context)
+{
+	if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || !g_shadow_ray_override.bound)
+		return;
+	ID3D11VertexShader *current = nullptr;
+	context->VSGetShader(&current, nullptr, nullptr);
+	if (current == g_shadow_ray_vs)
+		context->VSSetShader(g_shadow_ray_override.shader, nullptr, 0);
+	release(current);
+	ID3D11Buffer *constants = nullptr;
+	context->VSGetConstantBuffers(13, 1, &constants);
+	if (constants == g_shadow_ray_constants)
+		context->VSSetConstantBuffers(13, 1, &g_shadow_ray_override.constants);
+	release(constants);
+	release(g_shadow_ray_override.shader);
+	release(g_shadow_ray_override.constants);
+	g_shadow_ray_override.bound = false;
+}
+
+bool align_shadow_rays(ID3D11DeviceContext *context, uint32_t hash, uint64_t frame)
+{
+	if (hash != 0xa078f0e9 || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+		g_device == nullptr || !full_camera_jitter(frame) || camera_mode() == 3)
+		return false;
+	D3D11_VIEWPORT viewport = {};
+	UINT count = 1;
+	context->RSGetViewports(&count, &viewport);
+	if (count != 1 || viewport.Width != g_width_render || viewport.Height != g_height)
+		return false;
+	ID3D11Buffer *pass = nullptr;
+	context->PSGetConstantBuffers(0, 1, &pass);
+	SunShadowUpload upload = {};
+	bool known = false;
+	{
+		const std::lock_guard<std::mutex> metadata(g_camera_uploads_mutex);
+		const auto found = g_sun_shadow_uploads.find(reinterpret_cast<uint64_t>(pass));
+		if (found != g_sun_shadow_uploads.end()) { upload = found->second; known = true; }
+	}
+	release(pass);
+
+	// A single-cascade variant also derives depth UVs from the ray interpolant.
+	// Keep its existing correction until that separate path is handled.
+	if (!known || upload.frame != frame || upload.cascades < 2 || upload.cascades > 4 ||
+		std::fabs(upload.cascades - std::round(upload.cascades)) > 0.001f)
+		return false;
+	if (g_shadow_ray_vs == nullptr)
+	{
+		ID3DBlob *code = nullptr;
+		if (FAILED(D3DCompile(kShadowRaySource, sizeof(kShadowRaySource), nullptr, nullptr, nullptr, "vs", "vs_5_0", 0, 0, &code, nullptr)))
+			return false;
+		const HRESULT result = g_device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &g_shadow_ray_vs);
+		release(code);
+		if (FAILED(result)) return false;
+	}
+	if (g_shadow_ray_constants == nullptr)
+	{
+		D3D11_BUFFER_DESC desc = {};
+		desc.ByteWidth = 16;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+		if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_shadow_ray_constants))) return false;
+		log_line("sun-shadow rays aligned at %ux%u, %.0f cascades", g_width_render, g_height, upload.cascades);
+	}
+	if (g_shadow_ray_frame != frame)
+	{
+		float x = 0, y = 0;
+		desired_camera_jitter(frame, g_width_render, x, y);
+		if (!g_cinematic_active.load(std::memory_order_relaxed)) { x -= 0.25f; y += 0.25f; }
+		const float offset[4] = { -2 * x / g_width_render, 2 * y / g_height, 0, 0 };
+		context->UpdateSubresource(g_shadow_ray_constants, 0, nullptr, offset, 0, 0);
+		g_shadow_ray_frame = frame;
+	}
+	context->VSGetShader(&g_shadow_ray_override.shader, nullptr, nullptr);
+	context->VSGetConstantBuffers(13, 1, &g_shadow_ray_override.constants);
+	context->VSSetShader(g_shadow_ray_vs, nullptr, 0);
+	context->VSSetConstantBuffers(13, 1, &g_shadow_ray_constants);
+	g_shadow_ray_override.bound = true;
+	return true;
+}
+
+ID3D11Buffer *g_ao_camera = nullptr, *g_ao_camera_original = nullptr;
+uint64_t g_ao_camera_revision = 0;
+uint64_t g_ao_camera_frame = ~0ull;
+void restore_ao_camera(ID3D11DeviceContext *context)
+{
+	if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE || g_ao_camera_original == nullptr)
+		return;
+	ID3D11Buffer *current = nullptr;
+	context->PSGetConstantBuffers(0, 1, &current);
+	if (current == g_ao_camera)
+		context->PSSetConstantBuffers(0, 1, &g_ao_camera_original);
+	release(current);
+	release(g_ao_camera_original);
+}
+
+void align_ao_camera(ID3D11DeviceContext *context, uint32_t hash, uint64_t frame)
+{
+	// These HBAO+ passes reconstruct view positions using their own UV ray
+	// scale/bias, independently of the scene's inverse camera matrix.
+	if ((hash != 0x402f8341 && hash != 0x0bfdaf18) || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+		g_device == nullptr || !full_camera_jitter(frame) || camera_mode() == 3)
+		return;
+	ID3D11Buffer *source = nullptr;
+	context->PSGetConstantBuffers(0, 1, &source);
+	AoUpload upload = {};
+	bool known = false;
+	{
+		const std::lock_guard<std::mutex> metadata(g_camera_uploads_mutex);
+		const auto found = g_ao_uploads.find(reinterpret_cast<uint64_t>(source));
+		if (found != g_ao_uploads.end()) { upload = found->second; known = true; }
+	}
+	if (!known || upload.frame > frame || std::fabs(upload.values[6] * g_width_render - 1) > 0.01f ||
+		std::fabs(upload.values[7] * g_height - 1) > 0.01f)
+	{
+		release(source);
+		return;
+	}
+	if (g_ao_camera == nullptr)
+	{
+		D3D11_BUFFER_DESC desc = {};
+		desc.ByteWidth = sizeof(upload.values);
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+		if (FAILED(g_device->CreateBuffer(&desc, nullptr, &g_ao_camera))) { release(source); return; }
+		log_line("ambient-occlusion camera aligned at %ux%u", g_width_render, g_height);
+	}
+	if (g_ao_camera_revision != upload.revision || g_ao_camera_frame != frame)
+	{
+		float x = 0, y = 0;
+		desired_camera_jitter(frame, g_width_render, x, y);
+		if (!g_cinematic_active.load(std::memory_order_relaxed)) { x -= 0.25f; y += 0.25f; }
+		shift_ao_camera(upload.values, x, y);
+		context->UpdateSubresource(g_ao_camera, 0, nullptr, upload.values, 0, 0);
+		g_ao_camera_revision = upload.revision;
+		g_ao_camera_frame = frame;
+	}
+	g_ao_camera_original = source;
+	context->PSSetConstantBuffers(0, 1, &g_ao_camera);
+}
+
+
 
 // Each pixel keeps its own surface (the one its colour and normal are of): its
 // depth only moves along that surface's slope. Device depth is linear across the
@@ -2257,8 +3218,9 @@ void restore_depth(ID3D11DeviceContext *context)
 		{
 			ID3D11ShaderResourceView *bound = nullptr;
 			context->PSGetShaderResources(r.slot[i], 1, &bound);
-			// ours still there, or unbound by the runtime: the game's again
-			if (bound == r.ours[i] || bound == nullptr)
+			// An explicit unbind can be part of a rebuild. Restore only while our
+			// override is still bound; never resurrect a cleared or newer slot.
+			if (bound == r.ours[i])
 				context->PSSetShaderResources(r.slot[i], 1, &r.original[i]);
 			release(bound);
 		}
@@ -2309,17 +3271,217 @@ bool make_unshifted(ID3D11DeviceContext *context, Unshifted &u, ID3D11Resource *
 	return g_unshift != nullptr && g_unshift_constants != nullptr && u.srv != nullptr && u.uav != nullptr;
 }
 
+// Limit subpixel specular aliasing on the glossy white-specular encoding used
+// by water. Preserve normals, material IDs and the other specular channels.
+// A max-based roughness floor is idempotent if lighting reads the buffer twice.
+const char kSpecularAASource[] = R"(
+Texture2D<float4> Normals : register(t0);
+Texture2D<float4> Specular : register(t1);
+Texture2D<float> Depth : register(t2);
+RWTexture2D<unorm float4> Filtered : register(u0);
+float3 SurfaceNormal(int2 p) {
+    uint3 b = uint3(round(Normals.Load(int3(p, 0)).rgb * 255));
+    uint2 packed = uint2(b.r * 16 + (b.g >> 4), ((b.g & 15) << 8) + b.b);
+    float2 xy = float2(packed) * (2.0 / 4095.0) - 1;
+    float3 n = float3(xy, 1 - abs(xy.x) - abs(xy.y));
+    if (n.z < 0) n.xy = (1 - abs(n.yx)) * float2(n.x >= 0 ? 1 : -1, n.y >= 0 ? 1 : -1);
+    return normalize(n);
+}
+bool GlossyWhiteSpecular(float4 s) {
+    return (uint(round(s.a * 255)) & 7) == 1 && s.g > 0.6;
+}
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint w, h; Specular.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    int2 p = id.xy;
+    float4 value = Specular.Load(int3(p, 0));
+    if (GlossyWhiteSpecular(value)) {
+        float depth = Depth.Load(int3(p, 0));
+        float3 sum = SurfaceNormal(p);
+        float count = 1;
+        const int2 offsets[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+        for (uint i = 0; i < 4; ++i) {
+            int2 q = clamp(p + offsets[i], int2(0, 0), int2(w - 1, h - 1));
+            if (GlossyWhiteSpecular(Specular.Load(int3(q, 0))) &&
+                abs(Depth.Load(int3(q, 0)) - depth) <= max(1e-5, abs(depth) * 0.05)) {
+                sum += SurfaceNormal(q);
+                count += 1;
+            }
+        }
+        if (count >= 3) {
+            float3 mean = sum / count;
+            float variance = max(0, 1 - dot(mean, mean));
+            float alphaSquared = rcp(0.5 * exp2(19 * value.g) + 1);
+            float filteredAlphaSquared = max(alphaSquared, min(variance * 0.5, 0.0005));
+            if (filteredAlphaSquared > alphaSquared + 1e-8)
+                value.g = saturate(log2(max(2 * (rcp(filteredAlphaSquared) - 1), 1)) / 19);
+        }
+    }
+    Filtered[p] = value;
+}
+)";
+ID3D11ComputeShader *g_specular_aa = nullptr;
+ID3D11Texture2D *g_specular_filtered = nullptr;
+ID3D11UnorderedAccessView *g_specular_filtered_uav = nullptr;
+UINT g_specular_width = 0, g_specular_height = 0;
+
+void stabilize_specular(ID3D11DeviceContext *context, uint32_t hash, uint64_t frame)
+{
+	if (hash != 0x7294c633 || context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE ||
+		!g_specular_aa_enabled || g_device == nullptr || !full_camera_jitter(frame)) return;
+	ID3D11ShaderResourceView *views[3] = {};
+	context->PSGetShaderResources(1, 1, &views[0]);
+	context->PSGetShaderResources(3, 1, &views[1]);
+	context->PSGetShaderResources(2, 1, &views[2]);
+	ID3D11Resource *specular = nullptr;
+	do
+	{
+		if (views[0] == nullptr || views[1] == nullptr || views[2] == nullptr) break;
+		D3D11_SHADER_RESOURCE_VIEW_DESC view_desc;
+		views[1]->GetDesc(&view_desc);
+		if (view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || view_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) break;
+		views[1]->GetResource(&specular);
+		D3D11_TEXTURE2D_DESC desc;
+		static_cast<ID3D11Texture2D *>(specular)->GetDesc(&desc);
+		if (desc.Width != g_width_render || desc.Height != g_height || desc.SampleDesc.Count != 1 ||
+			desc.MipLevels != 1 || desc.ArraySize != 1 || desc.Usage != D3D11_USAGE_DEFAULT ||
+			view_desc.Texture2D.MostDetailedMip != 0) break;
+		bool compatible = true;
+		for (unsigned slot : { 0u, 2u })
+		{
+			D3D11_SHADER_RESOURCE_VIEW_DESC input;
+			views[slot]->GetDesc(&input);
+			if (input.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D || input.Texture2D.MostDetailedMip != 0 ||
+				(slot == 0 && input.Format != DXGI_FORMAT_R8G8B8A8_UNORM) ||
+				(slot == 2 && input.Format != DXGI_FORMAT_R32_FLOAT)) { compatible = false; break; }
+			ID3D11Resource *resource = nullptr;
+			views[slot]->GetResource(&resource);
+			D3D11_TEXTURE2D_DESC dimensions;
+			static_cast<ID3D11Texture2D *>(resource)->GetDesc(&dimensions);
+			release(resource);
+			if (dimensions.Width != desc.Width || dimensions.Height != desc.Height || dimensions.SampleDesc.Count != 1 ||
+				dimensions.ArraySize != 1) { compatible = false; break; }
+		}
+		if (!compatible) break;
+		if (g_specular_filtered == nullptr || g_specular_width != desc.Width || g_specular_height != desc.Height)
+		{
+			release(g_specular_filtered_uav);
+			release(g_specular_filtered);
+			desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+			desc.CPUAccessFlags = 0;
+			desc.MiscFlags = 0;
+			if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_specular_filtered)) ||
+				FAILED(g_device->CreateUnorderedAccessView(g_specular_filtered, nullptr, &g_specular_filtered_uav))) break;
+			g_specular_width = desc.Width; g_specular_height = desc.Height;
+		}
+		if (g_specular_aa == nullptr)
+		{
+			ID3DBlob *code = nullptr;
+			if (FAILED(D3DCompile(kSpecularAASource, sizeof(kSpecularAASource), nullptr, nullptr, nullptr, "main", "cs_5_0", 0, 0, &code, nullptr))) break;
+			const HRESULT result = g_device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &g_specular_aa);
+			release(code);
+			if (FAILED(result)) break;
+			log_line("specular antialiasing active at %ux%u", desc.Width, desc.Height);
+		}
+		CleanState clean(context);
+		if (clean.context == nullptr) break;
+#ifdef ACS_DEV
+		ProfileScope timer(context, ProfileStage::Specular);
+#endif
+		context->CSSetShader(g_specular_aa, nullptr, 0);
+		context->CSSetShaderResources(0, 3, views);
+		context->CSSetUnorderedAccessViews(0, 1, &g_specular_filtered_uav, nullptr);
+		context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
+		context->ClearState();
+		context->CopyResource(specular, g_specular_filtered);
+#ifdef ACS_DEV
+		if (g_picture_count != 0 && g_picture_shadow && g_picture_wait == 0 && g_picture_taken == 0)
+			capture_texture(context, specular, 0, (g_picture_label + L"_specular_aa").c_str());
+#endif
+	} while (false);
+	release(specular);
+	for (auto *&view : views) release(view);
+}
+
 void correct_depth(ID3D11DeviceContext *context, uint32_t hash, unsigned long long frame)
 {
-	bool wanted = false;
-	for (const uint32_t pass : kShadowPasses)
-		wanted |= pass == hash;
-	if (!wanted)
+#ifdef ACS_DEV
+
+	if (hash == 0x7294c633 && g_picture_count != 0 && g_picture_shadow && g_picture_wait == 0 && g_picture_taken == 0 &&
+		context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	{
+		static uint64_t captured_frame = ~0ull;
+		if (captured_frame != frame)
+		{
+			captured_frame = frame;
+			for (unsigned slot : { 1u, 3u })
+			{
+				ID3D11ShaderResourceView *view = nullptr;
+				context->PSGetShaderResources(slot, 1, &view);
+				if (view != nullptr)
+				{
+					ID3D11Resource *resource = nullptr;
+					view->GetResource(&resource);
+					D3D11_RESOURCE_DIMENSION kind;
+					resource->GetType(&kind);
+					if (kind == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+						capture_texture(context, resource, 0, (g_picture_label + (slot == 1 ? L"_normals" : L"_specular")).c_str());
+					release(resource);
+					release(view);
+				}
+			}
+		}
+	}
+	if (hash == 0xa078f0e9 && g_picture_count != 0 && g_picture_shadow && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	{
+		ID3D11RenderTargetView *target = nullptr;
+		context->OMGetRenderTargets(1, &target, nullptr);
+		release(g_picture_shadow_mask);
+		if (target != nullptr)
+		{
+			ID3D11Resource *resource = nullptr;
+			target->GetResource(&resource);
+			resource->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&g_picture_shadow_mask));
+			release(resource);
+			release(target);
+		}
+	}
+	if (g_profile_shadow_off.load(std::memory_order_relaxed))
+		return;
+#endif
+	if (align_shadow_rays(context, hash, frame))
+		return;
+	UINT slots = 0;
+	for (const auto &pass : kShadowPasses)
+		if (pass.hash == hash)
+		{
+			slots = pass.resources;
+#ifdef ACS_DEV
+			if (original_shadows())
+				slots = (1u << kShadowSlots) - 1;
+#endif
+			break;
+		}
+	if (slots == 0)
 		return;
 	float x = 0.0f, y = 0.0f;
 	extra_offset(frame, x, y);
 	if (x == 0.0f && y == 0.0f)
 		return;
+	if ((hash == 0x65f0db24 || hash == 0x51f0a29e || hash == 0x7294c633) &&
+		!original_shadows())
+	{
+		ID3D11Buffer *pass = nullptr;
+		context->PSGetConstantBuffers(2, 1, &pass);
+		CameraUpload upload = {};
+		const bool adjusted = pass != nullptr && camera_upload(reinterpret_cast<uint64_t>(pass), upload) && upload.frame == frame && upload.corrected;
+		release(pass);
+		if (adjusted)
+			return;
+	}
 	ID3D11Resource *readable = nullptr; // address only
 	{
 		const std::lock_guard<std::mutex> lock(g_depth_mutex);
@@ -2331,12 +3493,19 @@ void correct_depth(ID3D11DeviceContext *context, uint32_t hash, unsigned long lo
 	}
 
 	ID3D11ShaderResourceView *bound[kShadowSlots] = {};
-	context->PSGetShaderResources(0, kShadowSlots, bound);
+	UINT first = 0, last = kShadowSlots - 1;
+	while ((slots & (1u << first)) == 0)
+		++first;
+	while ((slots & (1u << last)) == 0)
+		--last;
+	// Other slots can retain depth from earlier draws even though this shader
+	// never reads them. Correcting those creates an unused full-frame dispatch.
+	context->PSGetShaderResources(first, last - first + 1, bound + first);
 	const std::lock_guard<std::mutex> lock(g_unshift_mutex);
 	Replaced &r = t_replaced;
-	for (UINT slot = 0; slot < kShadowSlots; ++slot)
+	for (UINT slot = first; slot <= last; ++slot)
 	{
-		if (bound[slot] == nullptr || r.count == 4)
+		if ((slots & (1u << slot)) == 0 || bound[slot] == nullptr || r.count == 4)
 			continue;
 		ID3D11Resource *resource = nullptr;
 		bound[slot]->GetResource(&resource);
@@ -2380,6 +3549,9 @@ void correct_depth(ID3D11DeviceContext *context, uint32_t hash, unsigned long lo
 			release(constants);
 			made.source[which] = resource;
 			++g_corrections;
+#ifdef ACS_DEV
+			profile_correction();
+#endif
 		}
 
 		context->PSSetShaderResources(slot, 1, &u.srv);
@@ -2403,11 +3575,49 @@ void correct_depth(ID3D11DeviceContext *context, uint32_t hash, unsigned long lo
 			view->Release();
 }
 
+CORE_EXPORT void core_set_hotkeys(bool enabled)
+{
+	g_hotkeys_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+CORE_EXPORT void core_shader(uint64_t handle, uint32_t stage, const void *code, size_t bytes)
+{
+	character_shader_update(handle, stage, code, bytes);
+}
+CORE_EXPORT void core_set_character_motion(bool enabled)
+{
+	// Older loaders expose one combined checkbox. Keep that contract until a
+	// loader explicitly forwards its separate vehicle preference.
+	if (!g_vehicle_motion_separate.load() && g_vehicle_motion_user_enabled.exchange(enabled) != enabled)
+		g_character_motion_setting_changed.store(true);
+	if (g_character_motion_user_enabled.exchange(enabled) != enabled)
+		g_character_motion_setting_changed.store(true);
+}
+CORE_EXPORT void core_set_vehicle_motion(bool enabled)
+{
+	g_vehicle_motion_separate.store(true);
+	if (g_vehicle_motion_user_enabled.exchange(enabled) != enabled)
+		g_character_motion_setting_changed.store(true);
+}
+
+#ifdef ACS_SINGLE
+CORE_EXPORT void core_start(HMODULE module) { start_upload_observer(module); }
+#endif
+
 CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *host)
 {
+	if (t_video_replay) return false;
+	t_video_draw = hash == 0x6fc3dae7;
+	t_character_ps_hash = hash;
+#ifdef ACS_DEV
+	record_character_probe_stage(hash, host->frame);
+#endif
+	t_draw_frame = host->frame;
 	// only the immediate context's thread writes the per frame state below
 	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
 	{
+		for (unsigned i = 0; i < 3; ++i)
+			if (hash == kLoadingHashes[i]) g_loading_seen[i] = host->frame;
 #ifdef ACS_DEV
 		perf_test(host);
 #else
@@ -2422,6 +3632,19 @@ CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *ho
 #endif
 	}
 	g_frame = host->frame;
+	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	{
+		g_upload_width.store(g_width_render, std::memory_order_relaxed);
+		g_upload_height.store(g_height, std::memory_order_relaxed);
+		g_upload_screen_width.store(g_screen_width, std::memory_order_relaxed);
+		publish_upload_frame(host->frame);
+		g_upload_patch_active.store(g_enabled && !g_failed && g_extra != 0 && super_resolution() && !g_map_open,
+			std::memory_order_relaxed);
+#ifdef ACS_DEV
+		profile_tick(context, host->frame, g_perf_step < 0 && g_variant < 0 && g_switch_step < 0 &&
+			g_ghost < 0 && g_sweep < 0 && g_picture_count == 0 && g_enabled && !g_failed && !g_map_open && host->extra[5] >= 0);
+#endif
+	}
 	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE && g_variant < 0)
 	{
 		// extra[7]: the overlay's jitter choice + 1; F7 writes back to it
@@ -2445,10 +3668,19 @@ CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *ho
 			g_dir = host->dir;
 			g_log = _wfopen((g_dir + L"\\acsdlss.log").c_str(), L"a");
 			log_line("core built " __DATE__ " " __TIME__ " loaded at frame %llu", g_frame);
+#ifdef ACS_DEV
+			log_line("upload observer registered=%d", g_upload_registered);
+#endif
 		}
 	}
+#ifdef ACS_DEV
+	if (t_video_draw) note_video_vsr_draw(context);
+#endif
 	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+	{
+		restore_exposure_constants(context);
 		restore_hud(context);
+	}
 #ifdef ACS_DEV
 	struct CpuTime
 	{
@@ -2467,13 +3699,22 @@ CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *ho
 	cpu_time.immediate = context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
 #endif
 	restore_depth(context);
+	restore_shadow_rays(context);
+	restore_ao_camera(context);
+#ifdef ACS_DEV
+	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+		cinematic_probe(context, hash);
+#endif
 	if (g_enabled && !g_failed)
 	{
 		apply_extra_jitter(context, host->frame);
 		correct_depth(context, hash, host->frame);
+		align_ao_camera(context, hash, host->frame);
+		stabilize_specular(context, hash, host->frame);
 	}
 	const bool hud = g_enabled && !g_failed && g_perf_step != 4 && hash != kHudHash && context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE &&
 		redirect_hud(context);
+
 	if (g_enabled && !g_failed && !hud)
 		apply_mip_bias(context);
 	const bool handled = handle(context, hash);
@@ -2485,6 +3726,13 @@ CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *ho
 		host->width = g_width;
 		host->height = g_height;
 		host->failed = g_failed;
+#ifdef ACS_VIDEO_SDK
+		if (g_video_dlaa_frame==host->frame)
+		{
+			host->last_eval=g_video_dlaa_frame;
+			host->width=g_video_dlaa_width; host->height=g_video_dlaa_height;
+		}
+#endif
 	}
 	return handled;
 }
@@ -2537,6 +3785,23 @@ CORE_EXPORT void core_clear_depth(ID3D11Resource *depth, int inverted)
 // Another copy of the core takes over: give everything back.
 CORE_EXPORT void core_stop()
 {
+	stop_upload_observer(); // Quiesce independent callbacks before releasing their resources.
+	stop_cinematic_resolve();
+	stop_exposure_reset();
+	stop_character_motion();
+	stop_video_vsr();
+#ifdef ACS_DEV
+	stop_character_probe();
+	stop_cinematic_probe();
+#else
+	stop_character_shader_cache();
+#endif
+#ifdef ACS_DEV
+	profile_stop();
+	for (auto &capture : g_captured) release(capture.staging);
+	g_captured.clear();
+	release(g_picture_shadow_mask);
+#endif
 	if (g_feature != nullptr)
 		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
 	g_feature = nullptr;
@@ -2564,6 +3829,15 @@ CORE_EXPORT void core_stop()
 	g_unshifted[1].drop();
 	release(g_unshift);
 	release(g_unshift_constants);
+	release(g_shadow_ray_override.shader);
+	release(g_shadow_ray_override.constants);
+	release(g_shadow_ray_vs);
+	release(g_shadow_ray_constants);
+	release(g_ao_camera);
+	release(g_ao_camera_original);
+	release(g_specular_aa);
+	release(g_specular_filtered_uav);
+	release(g_specular_filtered);
 	release(g_exposure);
 	release(g_exposure_staging);
 	drop_history();
@@ -2584,3 +3858,12 @@ CORE_EXPORT void core_stop()
 		fclose(g_log);
 	g_log = nullptr;
 }
+
+#ifdef ACS_DEV
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID)
+{
+	if (reason == DLL_PROCESS_ATTACH)
+		start_upload_observer(module);
+	return TRUE;
+}
+#endif
