@@ -31,3 +31,7 @@ observed with engine TAA/FSR. See [issue #9](https://github.com/Gabarsolon/dlss-
 Verified locally on the Epic build at 2560×1440. Broader animation coverage,
 scope/binocular transitions, other builds and controlled FPS results remain
 untested.
+
+Known moon limitation: DLSS SR can show pixelated moon edges at reduced render
+scales. The user reports a smoother moon with native DLAA (100%). This remains
+unresolved.

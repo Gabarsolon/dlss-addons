@@ -22,3 +22,7 @@ Performance. The same patch also flickered with the game's original TAA/FSR
 at the same resolution and with RenoDX scene upgrades bypassed. The exact
 cause remains under investigation: [issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9).
 The rejected extra-TAA and shadow-pattern experiments are excluded.
+
+Known moon limitation: DLSS SR can show pixelated moon edges at reduced render
+scales. The user reports a smoother moon with native DLAA (100%). This remains
+unresolved.
