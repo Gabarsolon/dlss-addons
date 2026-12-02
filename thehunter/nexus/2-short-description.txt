@@ -1,0 +1,1 @@
+Native DLAA and DLSS Super Resolution using the game's own temporal inputs, with scale overrides including Ultra Performance, sharpening, model selection and optional hotkeys.

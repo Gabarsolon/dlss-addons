@@ -1,0 +1,8 @@
+theHunter DLSS and DLAA
+Add-on source: MIT; see LICENSE.
+
+This software contains source code provided by NVIDIA Corporation.
+NVIDIA DLSS/NGX SDK headers, libraries and nvngx_dlss.dll are not distributed
+as separate files in this archive. Obtain the DLSS runtime from NVIDIA.
+
+Not affiliated with Expansive Worlds, Avalanche Studios Group or NVIDIA.

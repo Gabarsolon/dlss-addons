@@ -1,0 +1,10 @@
+1.0.0 - Initial release
+- Native DLAA using the game's temporal jitter, velocity and depth.
+- DLSS SR with reconstruction before HUD composition.
+- Engine-default scaling plus DLAA, Quality, Balanced, Performance and Ultra Performance overrides.
+- Verified 853x480 Ultra Performance input at 2560x1440 output.
+- Persistent 0–100 sharpening slider, DLSS model selection and Enable hotkeys checkbox.
+- The sharpening slider also controls game TAA/FSR sharpening when DLSS is disabled.
+- One release .addon64; development diagnostics are excluded.
+
+Tested locally on the Epic build at 1440p. Broader animation coverage, scopes/binoculars, other builds and controlled FPS results remain unverified.

@@ -1,0 +1,62 @@
+Adds native DLAA and DLSS Super Resolution to theHunter: Call of the Wild through a ReShade add-on. It uses the game's own temporal jitter, velocity and depth, with the HUD composed after reconstruction.
+
+[size=4][b]Modes[/b][/size]
+[list]
+[*][b]DLAA[/b]: native rendering with DLSS anti-aliasing.
+[*][b]Quality[/b] 66.7%, [b]Balanced[/b] 58%, [b]Performance[/b] 50%, [b]Ultra Performance[/b] 33.3%: lower internal resolution reconstructed to your display resolution.
+[*][b]Engine default[/b]: follows the game's FSR setting. FSR Off gives native DLAA; an FSR quality mode supplies the render scale for DLSS SR.
+[/list]
+The optional [b]Render scale override[/b] changes the engine's actual scene resolution. For example, Ultra Performance was verified at [b]853x480 input and 2560x1440 output[/b]. The panel shows the actual dimensions. NVIDIA DLSS performs reconstruction when the add-on is running.
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]NVIDIA RTX graphics card and a compatible NVIDIA driver.
+[*][url=https://reshade.me]ReShade[/url] [b]with full add-on support[/b]. Tested with 6.8.0.
+[*][b]nvngx_dlss.dll[/b], obtained separately from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA's DLSS repository[/url].
+[*]Microsoft Visual C++ Redistributable, x64.
+[/list]
+The ZIP contains the add-on and documentation. ReShade, nvngx_dlss.dll, vendor SDKs and game shader bytecode are not bundled.
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Close the game. Install full-add-on ReShade for [b]theHunterCotW_F.exe[/b], selecting Direct3D 10/11/12.
+[*]Extract [b]theHunterDLSS-1.0.0.zip[/b] beside that executable.
+[*]Put [b]nvngx_dlss.dll[/b] in the same folder. Keep only one copy of this add-on; remove an old development loader/core before switching to this release.
+[*]Launch the game and set anti-aliasing to [b]FXAA+TAA[/b].
+[*]Open ReShade (normally Home), select Add-ons, then [b]theHunter DLSS[/b].
+[/list]
+Start with Engine default and FSR Off to test native DLAA. Then choose a render-scale override or an in-game FSR quality mode for SR.
+
+[size=4][b]Settings[/b][/size]
+[list]
+[*][b]Enable DLSS[/b] (F8): main switch for DLAA and DLSS SR.
+[*][b]Render scale override[/b]: Engine default, DLAA, Quality, Balanced, Performance or Ultra Performance.
+[*][b]Sharpening[/b]: a 0–100 slider in ReShade, initially using the game's current amount unless you have saved an add-on value. With DLSS on it sharpens reconstructed output; with DLSS off it controls the game's effective TAA/FSR sharpening. Zero bypasses the extra sharpening pass.
+[*][b]DLSS model[/b]: Default, J, K, L, M, legacy E/F. Default lets NVIDIA select the model. Explicit selections are hints; support depends on your DLSS runtime.
+[*][b]Enable hotkeys[/b]: at the bottom. Turn it off to reserve F8 for other shortcuts; overlay controls still work.
+[/list]
+Choices persist in hunterdlss.ini. The public release is one .addon64. Hot swapping and F11 diagnostics are development features.
+The original game menu may still show its last saved sharpening value; the ReShade slider controls the effective renderer values on the supported build.
+
+[size=4][b]Tested and limitations[/b][/size]
+[list]
+[*]Native DLAA, Performance SR and the Ultra Performance override were checked locally at 2560x1440 on the Epic Games Store build.
+[*]The scale override recognizes that executable version. On unknown builds it reports unavailable and leaves the game's settings untouched; Engine default can use the existing FSR modes if the temporal shaders match.
+[*]Scope/binocular transitions and comprehensive animal/foliage motion coverage still need focused testing.
+[*]Other executable versions, resolutions, graphics configurations and third-party DLSS injectors have not been comprehensively tested.
+[*]DLSS and optional sharpening have GPU costs. No particular FPS gain is promised; controlled performance comparisons are still needed.
+[/list]
+
+[size=4][b]Troubleshooting[/b][/size]
+If the add-on is waiting or not running, check [b]FXAA+TAA[/b] and full ReShade add-on support.
+For a load error, check x64 ReShade and the Visual C++ x64 runtime.
+If DLSS fails, verify your RTX GPU/driver and nvngx_dlss.dll beside the game executable. Please include GPU, driver, game version, output resolution, selected mode and [b]hunterdlss.log[/b] with reports.
+
+[size=4][b]Uninstall[/b][/size]
+Close the game and remove hunterdlss.addon64. No game archives or saves were modified. Remove ReShade or the separately obtained DLSS runtime only if you no longer need them.
+
+[size=4][b]Source and credits[/b][/size]
+[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.0]GitHub release[/url].
+This software contains source code provided by NVIDIA Corporation.
+Not affiliated with Expansive Worlds, Avalanche Studios Group or NVIDIA. Play offline.

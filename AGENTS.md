@@ -7,6 +7,7 @@ ReShade add-ons (D3D11, x64, C++20) that give DLSS/DLAA to games without it.
 | Need for Speed (2015) | `nfs2015/` | one file, `src/dlss.cpp` |
 | Watch Dogs | `watchdogs/` | `src/wddlss.cpp`, optional asset switch in `src/headlight_shadows.h` |
 | Assassin's Creed Syndicate | `acsyndicate/` | `src/loader.cpp` + `src/core.cpp` + `src/host.h`, built into one DLL for release |
+| theHunter: Call of the Wild | `thehunter/` | `src/loader.cpp`, `src/core.cpp`, `src/dlss.h`, checked renderer data in `src/render_scale.h` and `src/game_sharpening.h` |
 
 Watch Dogs also has a development-only loader (`build_dev.bat`): rendering stays
 in `src/wddlss.cpp`, compiled as `wddlss_core.dll` with `WDDLSS_DEV`.
@@ -19,6 +20,9 @@ share and every bug met, by symptom (`docs/pitfalls.md`). Then read the game's
 `README.md` (DLSS input mapping, passes, controls, known limits) and, for
 `acsyndicate/`, its `AGENTS.md`. Keep the README in step with user-visible
 changes, and the docs with anything learnt.
+
+For theHunter development, read `thehunter/AGENTS.md` and `docs/thehunter.md`.
+Its core reloads live; loader/host changes require the user to exit first.
 
 ## Build
 

@@ -1,6 +1,6 @@
 # Notes on the three add-ons
 
-What we know about getting DLSS into games that never had it, from three games
+What we know about getting DLSS into games that never had it, from four games
 done as ReShade add-ons. Written down so the next game starts from this, not from
 nothing.
 
@@ -12,6 +12,7 @@ nothing.
 | [ac-syndicate.md](ac-syndicate.md) | Assassin's Creed Syndicate: projection jitter, geometry-derived motion, exposure bug |
 | [ac-syndicate-audit.md](ac-syndicate-audit.md) | Syndicate SR audit: performance evidence, Watch Dogs comparison, object-motion investigation |
 | [pitfalls.md](pitfalls.md) | Everything that went wrong, by symptom, with the cause |
+| [thehunter.md](thehunter.md) | theHunter: native TAA jitter/velocity, FSR scale reuse, DLAA and late SR prototype |
 
 How sure to be: a line is **confirmed** when a person saw it in the running game
 or a measurement shows it. **Suspected** means reasoned or seen once. Where the
