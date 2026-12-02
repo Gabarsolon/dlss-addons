@@ -1061,3 +1061,12 @@ need broader coverage. The original RenoDX binary was not modified. The F8
 comparison retains the normal correction after DLSS initializes; starting with
 DLSS disabled has not been verified. Private captures/build reports are under
 `acs-audit/renodx-sr-20261202-215804`.
+
+
+Release follow-up: the user closed the game, and the final single-file v1.1.1
+build was installed with the development core parked and ReShade.ini preserved.
+The original RenoDX binary hash stayed unchanged. After relaunching, the user
+confirmed that HDR SR, the HUD and faces/buildings still look correct. The cold
+standalone log also shows successful float HDR DLSS creation/evaluation and the
+normal reconstruction at the selected render sizes. This verifies the final
+standalone in the reported scope; performance overhead remains unmeasured.
