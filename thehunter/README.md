@@ -113,11 +113,19 @@ Verified locally on the Epic build identified as `3366163`, at 2560×1440:
 - The initial 1.0.1 standalone build and RenoDX HDR release were installed without
   development cores/DevKit. The user confirmed DLAA, SR, lighting and independent
   game/UI brightness controls work correctly.
-- The subsequent stronger sharpening revision compiles, is installed for
-  comparison, and awaits the user's final visual feedback.
+- The stronger sharpening revision was played; the user confirmed the slider
+  has a much more useful effect.
 
 Other explicit model hints, scope/binocular transitions,
 animal/foliage motion coverage, and other executable versions still need focused
 live checks. No FPS gain or full temporal-quality validation is claimed yet.
 
 See [the renderer notes](../docs/thehunter.md) for the confirmed input mapping.
+
+### Known issue
+
+Some lamp shadows can flicker at reduced render scales, especially Ultra
+Performance. The same patch also flickered with the game's original TAA/FSR
+at the same resolution and with RenoDX scene upgrades bypassed. The exact
+cause remains under investigation: [issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9).
+The rejected extra-TAA and shadow-pattern experiments are excluded.

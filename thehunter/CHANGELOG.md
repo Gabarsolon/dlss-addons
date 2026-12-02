@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1 � 2026-12-02
+## 1.0.1 — 2026-12-02
 
 - Stronger DLSS/DLAA output sharpening: twice the filter gain with bounded edge
   overshoot, preserving HDR range and the zero-strength bypass.
@@ -12,6 +12,8 @@
 - HDR remains optional; standalone SDR rendering keeps its existing path.
 - Optimized single-file release; hot-swap cores and capture tools are excluded.
 
+Known issue: some lamp shadows can still flicker at low render scales; also
+observed with engine TAA/FSR. See [issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9).
 
 ## 1.0.0 — 2026-12-02
 
