@@ -28,9 +28,28 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
     return float4(id == 2 ? 3 : -1,id == 1 ? 3 : -1,0,1);
 }
 )";
+constexpr char kConvertHDR[] = R"(
+Texture2D<float4> Source : register(t0);
+RWTexture2D<float4> Target : register(u0);
+[numthreads(8,8,1)] void main(uint3 p : SV_DispatchThreadID) {
+    uint width,height; Target.GetDimensions(width,height);
+    if (p.x >= width || p.y >= height) return;
+    float3 c = max(Source.Load(int3(p.xy,0)).rgb,0);
+    c = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055,2.4);
+    Target[p.xy] = float4(c,1);
+}
+)";
 constexpr char kBlitPixel[] = R"(
 Texture2D<float4> Source : register(t0);
 float4 ps(float4 p : SV_Position) : SV_Target { return Source.Load(int3(p.xy,0)); }
+)";
+constexpr char kBlitHDR[] = R"(
+Texture2D<float4> Source : register(t0);
+float4 ps(float4 p : SV_Position) : SV_Target {
+    float3 c = max(Source.Load(int3(p.xy,0)).rgb,0);
+    c = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c,1.0 / 2.4) - 0.055;
+    return float4(c,1);
+}
 )";
 constexpr char kSharpen[] = R"(
 cbuffer SharpenConstants : register(b0) { float Strength; float3 Padding; };
@@ -85,10 +104,10 @@ struct Guard {
 struct Engine {
     ID3D11Device *device = nullptr;
     ID3DDeviceContextState *clean = nullptr;
-    ID3D11ComputeShader *prepare_shader = nullptr, *convert_shader = nullptr,*sharpen_shader = nullptr;
+    ID3D11ComputeShader *prepare_shader = nullptr, *convert_shader = nullptr,*sharpen_shader = nullptr,*convert_hdr_shader = nullptr;
     ID3D11Buffer *sharpen_constants = nullptr;
     ID3D11VertexShader *vertex = nullptr;
-    ID3D11PixelShader *pixel = nullptr;
+    ID3D11PixelShader *pixel = nullptr,*pixel_hdr = nullptr;
     NVSDK_NGX_Parameter *parameters = nullptr;
     NVSDK_NGX_Handle *feature = nullptr;
     Texture color, motion, depth, output,sharpened;
@@ -123,6 +142,8 @@ struct Engine {
         result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&prepare_shader); release(code);
         if (FAILED(result) || !compile(kConvert,"main","cs_5_0",&code)) { failed = true; return false; }
         result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&convert_shader); release(code);
+        if (FAILED(result) || !compile(kConvertHDR,"main","cs_5_0",&code)) { failed = true; return false; }
+        result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&convert_hdr_shader); release(code);
         if (FAILED(result) || !compile(kSharpen,"main","cs_5_0",&code)) { failed = true; return false; }
         result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&sharpen_shader); release(code);
         D3D11_BUFFER_DESC cb{}; cb.ByteWidth = 16; cb.Usage = D3D11_USAGE_DEFAULT; cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -131,6 +152,8 @@ struct Engine {
         result = device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vertex); release(code);
         if (FAILED(result) || !compile(kBlitPixel,"ps","ps_5_0",&code)) { failed = true; return false; }
         result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel); release(code);
+        if (FAILED(result) || !compile(kBlitHDR,"ps","ps_5_0",&code)) { failed = true; return false; }
+        result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel_hdr); release(code);
         if (FAILED(result)) { failed = true; return false; }
         const wchar_t *paths[]{g_dir.c_str()};
         NVSDK_NGX_FeatureCommonInfo info{}; info.PathListInfo.Path = paths; info.PathListInfo.Length = 1;
@@ -186,18 +209,18 @@ struct Engine {
         ctx->CSSetShaderResources(0,3,empty_inputs); ctx->CSSetUnorderedAccessViews(0,3,empty_outputs,nullptr);
         prepared = frame();
     }
-    void convert(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source) {
-        ctx->CSSetShader(convert_shader,nullptr,0); ctx->CSSetShaderResources(0,1,&source);
+    void convert(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source,bool decode_hdr = false) {
+        ctx->CSSetShader(decode_hdr ? convert_hdr_shader : convert_shader,nullptr,0); ctx->CSSetShaderResources(0,1,&source);
         ctx->CSSetUnorderedAccessViews(0,1,&color.uav,nullptr); ctx->Dispatch((width+7)/8,(height+7)/8,1);
         ID3D11ShaderResourceView *empty_input = nullptr; ID3D11UnorderedAccessView *empty_output = nullptr;
         ctx->CSSetShaderResources(0,1,&empty_input); ctx->CSSetUnorderedAccessViews(0,1,&empty_output,nullptr);
     }
-    void blit(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source,ID3D11RenderTargetView *target,UINT w,UINT h) {
+    void blit(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source,ID3D11RenderTargetView *target,UINT w,UINT h,bool encode_hdr = false) {
         // NGX is free to change bindings. Clear only the saved add-on context;
         // Guard restores every game binding afterward.
         ctx->ClearState();
         ctx->IASetInputLayout(nullptr); ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(vertex,nullptr,0); ctx->PSSetShader(pixel,nullptr,0);
+        ctx->VSSetShader(vertex,nullptr,0); ctx->PSSetShader(encode_hdr ? pixel_hdr : pixel,nullptr,0);
         ctx->PSSetShaderResources(0,1,&source); ctx->OMSetRenderTargets(1,&target,nullptr);
         const D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1}; ctx->RSSetViewports(1,&viewport);
         ctx->Draw(3,0);
@@ -215,7 +238,8 @@ struct Engine {
         params.InPreExposure = params.InExposureScale = 1;
         const auto result = NGX_D3D11_EVALUATE_DLSS_EXT(ctx,feature,parameters,&params);
         if (NVSDK_NGX_FAILED(result)) { failed = true; last_error = result; log("DLSS eval failed=0x%08x",result); return false; }
-        if (evaluations++ == 0) log("First DLSS eval success, jitter=(%g,%g), mode=%s",jitter[0],jitter[1],hdr ? "native HDR DLAA" : "late SDR SR");
+        if (evaluations++ == 0 || last_eval == ~0ull) log("First DLSS eval success, jitter=(%g,%g), mode=%s",jitter[0],jitter[1],
+            width == out_width && height == out_height ? "native HDR DLAA" : hdr ? "late HDR SR" : "late SDR SR");
         last_eval = frame(); sharpen_frame = ~0ull; return true;
     }
     ID3D11ShaderResourceView *display(ID3D11DeviceContext *ctx,float strength) {
@@ -234,8 +258,8 @@ struct Engine {
         if (parameters) NVSDK_NGX_D3D11_DestroyParameters(parameters); parameters = nullptr;
         if (initialized && device) NVSDK_NGX_D3D11_Shutdown1(device);
         color.clear(); motion.clear(); depth.clear(); output.clear(); sharpened.clear();
-        release(prepare_shader); release(convert_shader); release(sharpen_shader); release(sharpen_constants);
-        release(vertex); release(pixel); release(clean); release(device);
+        release(prepare_shader); release(convert_shader); release(convert_hdr_shader); release(sharpen_shader); release(sharpen_constants);
+        release(vertex); release(pixel); release(pixel_hdr); release(clean); release(device);
         initialized = failed = false; width = height = 0; last_error = 0; evaluations = 0;
         last_eval = prepared = ~0ull;
     }

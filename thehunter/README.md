@@ -1,6 +1,6 @@
 # theHunter: Call of the Wild — DLAA / DLSS
 
-DLAA and DLSS Super Resolution for the D3D11 renderer. The v1.0.0 release is a
+DLAA and DLSS Super Resolution for the D3D11 renderer. The v1.0.1 release is a
 single `hunterdlss.addon64`; development builds additionally support hot swapping.
 
 Requires an NVIDIA RTX GPU, x64 ReShade with full add-on support, and a compatible
@@ -12,7 +12,7 @@ are not included in this repository.
 1. Close the game and install ReShade with full add-on support for
    `theHunterCotW_F.exe`, using its Direct3D 10/11/12 option. ReShade 6.8.0 was
    used for local testing.
-2. Extract `theHunterDLSS-1.0.0.zip` beside that executable. Obtain
+2. Extract `theHunterDLSS-1.0.1.zip` beside that executable. Obtain
    `nvngx_dlss.dll` separately from [NVIDIA](https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel)
    and put it in the same folder. Install the Microsoft Visual C++ x64 runtime
    if it is missing.
@@ -89,6 +89,15 @@ creation dimensions, model hints, errors, and scale changes.
 
 ## Verified and remaining work
 
+Version 1.0.1 integrates with the separate RenoDX theHunter HDR profile through
+a versioned interface. In SR it decodes extended-sRGB float
+post color, uses HDR NGX evaluation, then encodes into a float composition target.
+This update includes that HDR SR path. HDR feature creation and
+evaluation succeeded locally. Manual captures traced bright road polygons and
+lighting flicker to HDR clones remaining active when pooled textures were
+reused as G-buffers. The RenoDX core now resets those clones between frames;
+the user confirmed both artifacts disappeared. Broader HDR testing remains open.
+
 Verified locally on the Epic build identified as `3366163`, at 2560×1440:
 
 - The user confirmed normal images for native DLAA and Performance SR. Their
@@ -99,6 +108,9 @@ Verified locally on the Epic build identified as `3366163`, at 2560×1440:
 - The single-file release was played. The user confirmed model K/default
   switching, disabled hotkeys, and sharpening with DLSS enabled and disabled.
 - Rendering cores were swapped during gameplay without restarting the game.
+- The final 1.0.1 standalone build and RenoDX HDR release were installed without
+  development cores/DevKit. The user confirmed DLAA, SR, lighting and independent
+  game/UI brightness controls work correctly.
 
 Other explicit model hints, scope/binocular transitions,
 animal/foliage motion coverage, and other executable versions still need focused

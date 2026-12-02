@@ -47,9 +47,11 @@ void log(const char *format, ...) {
     fputc('\n',g_log); fflush(g_log);
 }
 #include "dlss.h"
+#include "hdr_interop.h"
 #include "render_scale.h"
 #include "game_sharpening.h"
 dlss::Engine g_dlss;
+bool g_late_hdr = false;
 render_scale::Control g_scale;
 game_sharpening::Control g_game_sharpening;
 void save_settings() {
@@ -258,8 +260,10 @@ bool replace_temporal(ID3D11DeviceContext *ctx) {
     bool result = false;
     if (views[0] && views[2] && views[3] && target && g_dlss.initialize(ctx)) {
         const bool upscaling = g_render_width < g_screen_width && g_render_height < g_screen_height;
+        const hdr_interop::Session hdr_session;
+        g_late_hdr = upscaling && hdr_session.enabled;
         dlss::Guard state(ctx,g_dlss.clean);
-        if (state && g_dlss.ensure(ctx,g_render_width,g_render_height,g_screen_width,g_screen_height,!upscaling,g_inverted,g_model)) {
+        if (state && g_dlss.ensure(ctx,g_render_width,g_render_height,g_screen_width,g_screen_height,!upscaling || g_late_hdr,g_inverted,g_model)) {
             // Verified: cb1.xy is twice the centered Halton sample in clip
             // axes. Convert to render pixels, including the raster Y flip.
             g_dlss.jitter[0] = constants[0] * .5f;
@@ -281,12 +285,22 @@ bool replace_temporal(ID3D11DeviceContext *ctx) {
     return result;
 }
 bool replace_fsr(ID3D11DeviceContext *ctx,uint32_t hash) {
-    if (!g_host->settings->enabled || g_dlss.failed || g_dlss.hdr || !g_dlss.feature ||
+    if (!g_host->settings->enabled || g_dlss.failed || !g_dlss.feature ||
+        (g_dlss.width == g_dlss.out_width && g_dlss.height == g_dlss.out_height) ||
         g_dlss.prepared != frame() || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
     ID3D11ShaderResourceView *source = nullptr; ctx->PSGetShaderResources(0,1,&source);
     ID3D11RenderTargetView *target = nullptr; ctx->OMGetRenderTargets(1,&target,nullptr);
     bool result = false;
     if (source && target) {
+        const hdr_interop::Session hdr_session;
+        if (g_late_hdr) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC source_desc{}; source->GetDesc(&source_desc);
+            if (source_desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || !hdr_session.target(&target)) {
+                static bool warned = false;
+                if (!warned) { warned = true; log("HDR SR waiting for float post color/target from RenoDX"); }
+                release(source); release(target); return false;
+            }
+        }
         D3D11_VIEWPORT viewport{}; UINT count = 1; ctx->RSGetViewports(&count,&viewport);
         if (count && viewport.Width == g_dlss.out_width && viewport.Height == g_dlss.out_height) {
             dlss::Guard state(ctx,g_dlss.clean);
@@ -294,16 +308,16 @@ bool replace_fsr(ID3D11DeviceContext *ctx,uint32_t hash) {
                 if (hash == 0xe37b3c6f) {
                     capture_resource(ctx,g_dlss.depth.resource,"dlss_depth");
                     capture_resource(ctx,g_dlss.motion.resource,"dlss_motion");
-                    g_dlss.convert(ctx,source);
+                    g_dlss.convert(ctx,source,g_late_hdr);
                     capture_resource(ctx,g_dlss.color.resource,"dlss_color");
                     if (g_dlss.evaluate(ctx,g_force_reset)) {
                         g_force_reset = false;
-                        g_dlss.blit(ctx,g_dlss.display(ctx,g_sharpness),target,g_dlss.out_width,g_dlss.out_height);
+                        g_dlss.blit(ctx,g_dlss.display(ctx,g_sharpness),target,g_dlss.out_width,g_dlss.out_height,g_late_hdr);
                         capture_resource(ctx,g_dlss.output.resource,"dlss_output"); result = true;
                     }
                 } else if (hash == 0x140f74bf && g_dlss.last_eval == frame()) {
                     // RCAS would sharpen the reconstructed image a second time.
-                    g_dlss.blit(ctx,g_dlss.display(ctx,g_sharpness),target,g_dlss.out_width,g_dlss.out_height); result = true;
+                    g_dlss.blit(ctx,g_dlss.display(ctx,g_sharpness),target,g_dlss.out_width,g_dlss.out_height,g_late_hdr); result = true;
                 }
             }
         }
@@ -432,6 +446,7 @@ void stop() {
     const std::lock_guard lock(g_render);
     for (auto &readback : g_pending) release(readback.resource); g_pending.clear();
     g_dlss.stop();
+    g_late_hdr = false;
     g_game_sharpening.restore();
     g_scale.restore(); g_capture_active.store(false);
     if (g_capture) fclose(g_capture); g_capture = nullptr;

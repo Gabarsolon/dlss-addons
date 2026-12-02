@@ -1,3 +1,9 @@
+1.0.1 - RenoDX HDR compatibility
+- HDR-aware DLSS Super Resolution with the separate RenoDX theHunter HDR add-on.
+- Preserve extended-range colour through reconstruction and final composition.
+- Retain the existing SDR path when the HDR profile is absent or set to SDR.
+- Single-file release; development capture/hot-swap components are excluded.
+
 1.0.0 - Initial release
 - Native DLAA using the game's temporal jitter, velocity and depth.
 - DLSS SR with reconstruction before HUD composition.

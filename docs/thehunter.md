@@ -39,6 +39,20 @@ The following RCAS pass `140f74bf` presents the reconstructed result without
 adding the game's sharpening again. Optional add-on sharpening operates once
 after NGX and is kept out of its history.
 
+The experimental RenoDX integration keeps a separate SR/HDR flag; the NGX HDR
+flag alone no longer identifies native DLAA. Its C interface exchanges versioned
+flags and retained D3D11 views, avoiding ReShade class ABI differences between
+the add-ons. HDR SR requires FP16 post color, decodes extended sRGB before NGX
+and encodes the output into RenoDX's prepared float target. Successful HDR SR
+evaluation was logged at 1280x720 and 1484x835 to 2560x1440. Manual captures
+identified aliased HDR/G-buffer textures causing bright polygons and lighting
+flicker before DLSS. A hot-loaded RenoDX core resets its post-color clones at
+presentation, retaining original geometry formats until the next tone-map pass.
+The user confirmed both artifacts disappeared and the HDR image looks good.
+Broader HDR validation remains open. The final 1.0.1 standalone build and optimized RenoDX HDR release were then
+installed without development cores/DevKit, and the user confirmed DLAA, SR,
+lighting and brightness controls still work.
+
 The manual Performance capture confirms 1280×720 input, 2560×1440 output, and
 HUD composition after the upscale. This avoids replaying the post chain at full
 resolution. Its remaining temporal artifacts and GPU cost need live profiling;

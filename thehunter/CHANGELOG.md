@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.1 — 2026-12-02
+
+- HDR-aware Super Resolution with the separate RenoDX theHunter HDR profile.
+- Preserve extended-range post colour through linear HDR DLSS evaluation and
+  encoded float composition, including the final RCAS replacement.
+- Separate native/SR path selection from the NGX HDR feature flag.
+- HDR remains optional; standalone SDR rendering keeps its existing path.
+- Optimized single-file release; hot-swap cores and capture tools are excluded.
+
+
 ## 1.0.0 â€” 2026-12-02
 
 - Native DLAA using the game's own TAA jitter, velocity and depth.

@@ -20,7 +20,7 @@ The ZIP contains the add-on and documentation. ReShade, nvngx_dlss.dll, vendor S
 [size=4][b]Install[/b][/size]
 [list=1]
 [*]Close the game. Install full-add-on ReShade for [b]theHunterCotW_F.exe[/b], selecting Direct3D 10/11/12.
-[*]Extract [b]theHunterDLSS-1.0.0.zip[/b] beside that executable.
+[*]Extract [b]theHunterDLSS-1.0.1.zip[/b] beside that executable.
 [*]Put [b]nvngx_dlss.dll[/b] in the same folder. Keep only one copy of this add-on; remove an old development loader/core before switching to this release.
 [*]Launch the game and set anti-aliasing to [b]FXAA+TAA[/b].
 [*]Open ReShade (normally Home), select Add-ons, then [b]theHunter DLSS[/b].
@@ -47,6 +47,9 @@ The original game menu may still show its last saved sharpening value; the ReSha
 [*]DLSS and optional sharpening have GPU costs. No particular FPS gain is promised; controlled performance comparisons are still needed.
 [/list]
 
+[size=4][b]Optional RenoDX HDR[/b][/size]
+Version [b]1.0.1[/b] supports HDR DLSS SR with the separate RenoDX theHunter HDR add-on. Enable Windows HDR and install both profiles. No extra DLSS toggle is needed. Without the HDR profile, the existing SDR SR path remains available.
+
 [size=4][b]Troubleshooting[/b][/size]
 If the add-on is waiting or not running, check [b]FXAA+TAA[/b] and full ReShade add-on support.
 For a load error, check x64 ReShade and the Visual C++ x64 runtime.
@@ -57,6 +60,6 @@ Close the game and remove hunterdlss.addon64. No game archives or saves were mod
 
 [size=4][b]Source and credits[/b][/size]
 [url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
-[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.0]GitHub release[/url].
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1]GitHub release[/url].
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Expansive Worlds, Avalanche Studios Group or NVIDIA. Play offline.

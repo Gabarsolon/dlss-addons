@@ -1,4 +1,4 @@
-theHunter DLSS and DLAA 1.0.0
+theHunter DLSS and DLAA 1.0.1
 
 Requirements
 - NVIDIA RTX graphics card and a compatible NVIDIA driver.
@@ -28,6 +28,12 @@ Modes and controls
 - Choices are saved in hunterdlss.ini. The release has no F11 diagnostics.
   The original game menu may still display its last saved sharpening value.
 
+Optional RenoDX HDR
+Install the separate RenoDX theHunter HDR add-on and enable Windows HDR.
+Version 1.0.1 automatically uses linear HDR DLSS SR with that profile enabled.
+No additional setting is required in the DLSS panel. Native DLAA also works
+with the profile. Without it, the existing SDR SR path remains available.
+
 Notes
 The render-scale override recognizes the tested Epic executable version. If it
 is unavailable on your build, use Engine default and the game's own FSR modes.
@@ -47,6 +53,6 @@ Close the game and remove hunterdlss.addon64. No game archive or save changes ar
 made. Remove ReShade or the DLSS runtime only if you no longer need them.
 
 Source: https://github.com/Gabarsolon/dlss-addons
-Release: https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.0
+Release: https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Expansive Worlds, Avalanche Studios Group or NVIDIA.
