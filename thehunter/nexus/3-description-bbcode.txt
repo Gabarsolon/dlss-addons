@@ -31,7 +31,7 @@ Start with Engine default and FSR Off to test native DLAA. Then choose a render-
 [list]
 [*][b]Enable DLSS[/b] (F8): main switch for DLAA and DLSS SR.
 [*][b]Render scale override[/b]: Engine default, DLAA, Quality, Balanced, Performance or Ultra Performance.
-[*][b]Sharpening[/b]: a 0–100 slider in ReShade, initially using the game's current amount unless you have saved an add-on value. With DLSS on it sharpens reconstructed output; with DLSS off it controls the game's effective TAA/FSR sharpening. Zero bypasses the extra sharpening pass.
+[*][b]Sharpening[/b]: a 0–100 slider in ReShade, initially using the game's current amount unless you have saved an add-on value. With DLSS on it sharpens reconstructed output; with DLSS off it controls the game's effective TAA/FSR sharpening. Zero bypasses the extra sharpening pass. Version 1.0.1 makes the DLSS filter stronger with controlled edge overshoot; high settings can emphasize noise or halos.
 [*][b]DLSS model[/b]: Default, J, K, L, M, legacy E/F. Default lets NVIDIA select the model. Explicit selections are hints; support depends on your DLSS runtime.
 [*][b]Enable hotkeys[/b]: at the bottom. Turn it off to reserve F8 for other shortcuts; overlay controls still work.
 [/list]

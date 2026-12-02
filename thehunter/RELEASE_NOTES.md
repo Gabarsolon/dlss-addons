@@ -1,5 +1,10 @@
 Adds HDR-aware DLSS Super Resolution for the separate RenoDX theHunter HDR profile. Extended-range float colour is decoded before HDR NGX evaluation and encoded again for game composition. Native/SR selection is independent of the HDR feature flag.
 
+The same 1.0.1 update also strengthens output sharpening: double the filter gain
+and bounded edge overshoot make the slider more effective. Zero still bypasses
+the pass, HDR values remain unclipped, and the five-sample filter is retained.
+High settings can emphasize noise or edge halos.
+
 Without the HDR profile, the existing SDR path remains available. No new setting or additional runtime dependency is introduced. Existing scale overrides, sharpening, model selection and optional F8 shortcut are retained.
 
 - Install the single `hunterdlss.addon64` beside `theHunterCotW_F.exe`.

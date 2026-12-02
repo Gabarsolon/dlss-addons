@@ -39,6 +39,14 @@ The following RCAS pass `140f74bf` presents the reconstructed result without
 adding the game's sharpening again. Optional add-on sharpening operates once
 after NGX and is kept out of its history.
 
+The 1.0.1 sharpening revision keeps the five-sample output pass but doubles
+its unsharp gain. The former strict min/max neighbourhood clamp suppressed
+local extrema; a strength-scaled allowance of up to 25% of local colour range
+now permits controlled overshoot. Negative values are clamped to zero, with no
+upper SDR-white clamp, and alpha is retained. Zero still bypasses the pass.
+The slider and saved 0–1 setting keep their format; game TAA/FSR mapping with
+DLSS disabled is unchanged.
+
 The experimental RenoDX integration keeps a separate SR/HDR flag; the NGX HDR
 flag alone no longer identifies native DLAA. Its C interface exchanges versioned
 flags and retained D3D11 views, avoiding ReShade class ABI differences between

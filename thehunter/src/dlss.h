@@ -66,7 +66,10 @@ float3 load_color(int2 p,int2 size) { return Source.Load(int3(clamp(p,0,size-1),
     float3 lo = min(center.rgb,min(n,min(s,min(w,e))));
     float3 hi = max(center.rgb,max(n,max(s,max(w,e))));
     float3 detail = center.rgb - .25*(n+s+w+e);
-    Target[p] = float4(clamp(center.rgb + Strength*detail,lo,hi),center.a);
+    // A strict neighbourhood clamp cancels sharpening at local extrema.
+    // Allow bounded overshoot, retaining HDR range and nonnegative colour.
+    float3 headroom = .25*Strength*(hi-lo);
+    Target[p] = float4(max(0,clamp(center.rgb + 2*Strength*detail,lo-headroom,hi+headroom)),center.a);
 }
 )";
 

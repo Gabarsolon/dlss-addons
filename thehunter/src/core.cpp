@@ -419,7 +419,7 @@ void overlay(effect_runtime *) {
     if (ImGui::SliderInt("Sharpening",&sharpness_percent,0,100,"%d%%")) {
         g_sharpness = sharpness_percent*.01f; g_sharpness_known = true; save_settings();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Controls game TAA/FSR sharpening with DLSS off, and output sharpening with DLSS on. Saved by this add-on.");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Controls game TAA/FSR sharpening with DLSS off, and stronger output sharpening with DLSS on. 0 bypasses the DLSS sharpening pass; high values can emphasize noise or edges. Saved by this add-on.");
     if (g_game_sharpening.unavailable) ImGui::TextWrapped("Game sharpening sync unavailable for this version; DLSS output sharpening remains adjustable.");
     constexpr unsigned models[]{0,10,11,12,13,5,6};
     const char *model_names[]{"Default","J","K","L","M","E (legacy)","F (legacy)"};

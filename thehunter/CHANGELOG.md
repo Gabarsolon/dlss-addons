@@ -2,6 +2,9 @@
 
 ## 1.0.1 — 2026-12-02
 
+- Stronger DLSS/DLAA output sharpening: twice the filter gain with bounded edge
+  overshoot, preserving HDR range and the zero-strength bypass.
+
 - HDR-aware Super Resolution with the separate RenoDX theHunter HDR profile.
 - Preserve extended-range post colour through linear HDR DLSS evaluation and
   encoded float composition, including the final RCAS replacement.

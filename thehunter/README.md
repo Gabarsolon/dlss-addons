@@ -38,7 +38,9 @@ Keep the game's AA on **FXAA+TAA**, then open ReShade's **theHunter DLSS** panel
   sharpening amount unless an add-on value was saved already. With DLSS enabled
   it sharpens reconstructed output, supports the HDR scene used by native DLAA,
   and leaves DLSS history unchanged. With DLSS disabled it controls the game's
-  effective TAA/FSR sharpening instead. Zero disables sharpening.
+  effective TAA/FSR sharpening instead. Zero disables sharpening. Version 1.0.1 doubles the filter gain and allows
+  bounded edge overshoot, giving the upper slider range a stronger effect while
+  retaining HDR values. High settings can emphasize noise or edge halos.
 - **DLSS model** offers Default, J, K, L, M, and legacy E/F hints. Default leaves
   selection to NVIDIA. Support for explicit hints depends on the DLSS runtime.
 - **Enable hotkeys**, at the bottom, disables F8 and F11. The overlay controls
@@ -108,9 +110,11 @@ Verified locally on the Epic build identified as `3366163`, at 2560×1440:
 - The single-file release was played. The user confirmed model K/default
   switching, disabled hotkeys, and sharpening with DLSS enabled and disabled.
 - Rendering cores were swapped during gameplay without restarting the game.
-- The final 1.0.1 standalone build and RenoDX HDR release were installed without
+- The initial 1.0.1 standalone build and RenoDX HDR release were installed without
   development cores/DevKit. The user confirmed DLAA, SR, lighting and independent
   game/UI brightness controls work correctly.
+- The subsequent stronger sharpening revision compiles, is installed for
+  comparison, and awaits the user's final visual feedback.
 
 Other explicit model hints, scope/binocular transitions,
 animal/foliage motion coverage, and other executable versions still need focused

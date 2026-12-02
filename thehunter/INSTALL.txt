@@ -23,6 +23,8 @@ Modes and controls
 - Sharpening: 0 to 100. Starts at the game's value unless an add-on value was
   saved. Controls reconstructed output with DLSS on, or game TAA/FSR sharpening
   with DLSS off. No extra sharpening pass runs at 0.
+  Version 1.0.1 increases DLSS sharpening strength with controlled edge
+  overshoot. High values can emphasize noise or halos; adjust to taste.
 - DLSS model: Default, J, K, L, M, legacy E/F. Runtime support can vary.
 - F8 toggles the add-on. Enable hotkeys at the bottom disables F8.
 - Choices are saved in hunterdlss.ini. The release has no F11 diagnostics.

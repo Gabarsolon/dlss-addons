@@ -1,4 +1,5 @@
-1.0.1 - RenoDX HDR compatibility
+1.0.1 - RenoDX HDR compatibility and stronger sharpening
+- Stronger DLSS/DLAA output sharpening with bounded edge overshoot and HDR-range preservation.
 - HDR-aware DLSS Super Resolution with the separate RenoDX theHunter HDR add-on.
 - Preserve extended-range colour through reconstruction and final composition.
 - Retain the existing SDR path when the HDR profile is absent or set to SDR.
