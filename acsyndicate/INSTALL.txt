@@ -1,18 +1,18 @@
-Assassin's Creed Syndicate DLSS 1.1.1
-
-1. Close the game and install ReShade with FULL add-on support for ACS.exe (Direct3D 10/11/12).
-2. Extract this ZIP beside ACS.exe. Obtain nvngx_dlss.dll separately from https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel and place it there too.
-3. Set in-game anti-aliasing to FXAA. Open ReShade > Add-ons > AC Syndicate DLSS and select Quality.
-4. An NVIDIA RTX GPU and Microsoft Visual C++ x64 runtime are required. Keep nvngx_vsr.dll for optional video enhancement.
-5. When upgrading a development install, remove its old loader/core files first; keep one copy of the add-on.
-
-Character vectors default ON. Vehicle vectors default OFF. Video Super Resolution defaults ON at Medium quality. Enable hotkeys is near the bottom.
-
-Occasionally, changing DLSS quality or transitioning from a pre-rendered video to a live cutscene can make the image too dark or too bright. Workarounds are included, but this is not fully fixed. If it persists, switch to another quality setting and back when gameplay resumes.
-
-See README.md for further known issues and tested limits. Report acsdlss.log with GPU, mode and scene details.
-Uninstall with the game closed: remove acsdlss.addon64 and nvngx_vsr.dll if unused by other add-ons.
-The add-on is MIT licensed; NVIDIA's separate license applies to nvngx_vsr.dll. Keep the included license/notices.
+Assassin's Creed Syndicate DLSS 1.1.1
+
+1. Close the game and install ReShade with FULL add-on support for ACS.exe (Direct3D 10/11/12).
+2. Extract this ZIP beside ACS.exe. Obtain nvngx_dlss.dll separately from https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel and place it there too.
+3. Set in-game anti-aliasing to FXAA. Open ReShade > Add-ons > AC Syndicate DLSS and select Quality.
+4. An NVIDIA RTX GPU and Microsoft Visual C++ x64 runtime are required. Keep nvngx_vsr.dll for optional video enhancement.
+5. When upgrading a development install, remove its old loader/core files first; keep one copy of the add-on.
+
+Character vectors default ON. Vehicle vectors default OFF. Video Super Resolution defaults ON at Medium quality. Enable hotkeys is near the bottom.
+
+Occasionally, changing DLSS quality or transitioning from a pre-rendered video to a live cutscene can make the image too dark or too bright. Workarounds are included, but this is not fully fixed. If it persists, switch to another quality setting and back when gameplay resumes.
+
+See README.md for further known issues and tested limits. Report acsdlss.log with GPU, mode and scene details.
+Uninstall with the game closed: remove acsdlss.addon64 and nvngx_vsr.dll if unused by other add-ons.
+The add-on is MIT licensed; NVIDIA's separate license applies to nvngx_vsr.dll. Keep the included license/notices.
 
 RENODX HDR (OPTIONAL)
 For HDR, keep the original renodx-anvilnext2.addon64 (Voosh, version 20250615)
