@@ -1,0 +1,1 @@
+DLAA and DLSS upscaling for Assassin's Creed Syndicate, with a stable full-resolution HUD, experimental character and vehicle motion vectors, native cutscenes and optional video enhancement.

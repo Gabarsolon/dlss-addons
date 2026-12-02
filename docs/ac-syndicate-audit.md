@@ -966,3 +966,98 @@ Eight additional source-derived cases pass for Quality/Balanced/Performance/Ultr
 at 1920x1080 and 3840x2160 output (28 total). The half-size warm-up uses 960x540
 and 1920x1080 respectively; it does not hardcode the test PC's 1280x720. These
 other output sizes have state-machine proof, not a live visual test.
+
+## December 2: Steam resolution detection and RenoDX report
+
+SM84 reports that the Steam version displays `game build not recognised`,
+`Game resolution 0x0`, and only offers DLAA. They also report a RenoDX conflict;
+their logs, executable identity and RenoDX version have not been supplied.
+
+The warning is emitted when the core cannot read its checked resolution-data
+location. `game_resolution()` accepts only PE timestamp `0x57b2e43b`, then checks
+the writable settings block at RVA `0x716283c`, NVIDIA vendor ID 32 bytes before
+the dimensions, and dimension bounds. `apply_preset()` publishes zero dimensions
+when this lookup fails, and the loader hides the Quality selector. This is a
+missing settings lookup, not a measured zero-sized render target or evidence of
+NGX initialization failure. A different timestamp, moved settings block or failed
+runtime validation can produce the same message; the storefront alone does not
+identify which check failed. The local Ubisoft executable still has the expected
+timestamp and SHA-256
+`a2e6ca1504d172ca87f500d1d6cb1de97a2f6687f7ce77f661dce95e90c54e0e`.
+Do not remove the build guard or reuse the RVA for an unverified executable.
+
+The published [Voosh RenoDX profile description](https://www.nexusmods.com/assassinscreedsyndicate/mods/157?tab=description)
+explicitly requires MSAA or TXAA for Syndicate. This add-on requires FXAA, so
+the documented anti-aliasing requirements conflict. Confirm the reporter's
+actual RenoDX build before attributing their exact symptom to that profile.
+There are additional source-level HDR blockers: DLSS output, sharpening and HUD
+composition use R8G8B8A8_UNORM; composition/sharpening UAVs use `unorm`, sharpening
+saturates RGB, NGX creation omits the HDR flag, and final stretch replacements
+accept only R8G8B8A8_UNORM. Merely changing the AA setting or one format cannot
+establish HDR compatibility. A float target copied from the fixed SDR DLAA output
+would also be an incompatible resource copy.
+
+Next evidence: request `acsdlss.log`, `ReShade.log`, executable version/SHA-256
+and exact RenoDX filename/version, plus the active AA setting. Supporting a
+different executable requires locating and validating its resolution settings;
+RenoDX support requires an FXAA-compatible HDR path with consistent formats,
+transfer functions, sharpening, composition and output. No product code was
+changed or game launched for this audit. Steam and combined HDR behavior remain
+unverified in game.
+
+The user subsequently supplied the Nexus 20250615 ZIP. With ACS closed, its
+single `renodx-anvilnext2.addon64` was installed without changing DLSS, AA or
+ReShade settings. Installed SHA-256:
+`7641f37c1461d187a5c7328c3c0b258395647484d094f2c9ea86fea6be4b27ea`.
+The exact binary's embedded note requires MSAA+FXAA or TXAA+FXAA and says the
+game's brightness control is disabled. All imported DLL names resolved through
+the Windows system loader, including the CRT API sets. All 23 embedded DXBC
+programs (22 pixel, one vertex) passed D3D11 WARP shader creation. These checks
+did not execute the add-on or launch the game, and do not verify its rendering,
+ReShade callback compatibility or interaction with DLSS. The private installation
+manifest and offline report are under `acs-audit/renodx-offline-20261202-201247`.
+
+### Live HDR compatibility follow-up
+
+The user reproduced hidden HUD with DLSS SR and corrupted faces/buildings with
+FXAA. Disabling DLSS with F8 retained the corruption. With DLSS off, selecting
+MSAA/TXAA removed it, confirming the profile's AA requirement in this local
+test. The separate Steam settings-lookup issue remains unresolved.
+
+The first SR capture has float16 scene input (format 10), reaching 8.2265625,
+but RGBA8 DLSS output (format 28), limited to 1.0. The core now creates float16
+DLSS/output/sharpening/composition resources for float HDR, enables NGX HDR and
+auto exposure, preserves HDR through RCAS with reversible compression, and
+accepts matching float targets in the final stretch. Resource-format changes
+invalidate the feature cache. The user confirmed the HUD returned; a follow-up
+capture contains float16 input and output, values above 1 and no nonfinite RGB.
+
+Private geometry inventories show the same material shader writing the normal
+target in slot 1 as RGBA8 in the earlier SDR capture and float16 with RenoDX.
+The lighting shader samples packed normals and splits channels with floor and
+fractional arithmetic. Of all 256 possible green-byte codes, float16 storage
+causes 11 high-nibble decode errors at byte boundaries. Reconstructing the
+original RGB8 codes into float32 produces zero such errors in the numerical
+check. Merely quantizing and storing back into float16 did not help visually;
+that candidate was removed.
+
+`hdr_compat.h` now creates a float32 reconstruction for the observed lighting
+binding layout: albedo SRGB8 at t0, upgraded normals float16 at t1, float depth
+at t2 and RGBA8 material data at t3, with checked dimensions/samples/mips. It
+keeps the original source untouched and restores t1 on the following draw only
+if the private view is still bound. Content is reused within a frame for the
+same source. A shader-hash-only gate missed RenoDX's replacement draws, so the
+checked input layout is used instead. Cleanup restores any remaining override
+and releases all private resources on a core swap.
+
+The user confirmed correct face/building surfaces and visible HUD in evening
+and daylight with the float32 candidate. All 14 HLSL programs compile; both
+development and single-file builds pass. The standalone contains the same
+normal kernel and excludes development trigger strings. The correction is now
+included in both builds, and the final core was installed through hot swap.
+The standalone has been built but not installed, visually tested or published.
+Overhead has not been profiled; HDR DLAA, menus, video handling and other builds
+need broader coverage. The original RenoDX binary was not modified. The F8
+comparison retains the normal correction after DLSS initializes; starting with
+DLSS disabled has not been verified. Private captures/build reports are under
+`acs-audit/renodx-sr-20261202-215804`.

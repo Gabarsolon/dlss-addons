@@ -321,3 +321,13 @@ limitations documented instead of claiming every case is fixed.
 For both build modes, runtime motion/video/upload hooks must be registered before
 rendering begins. Keep probes, readbacks, test commands and trigger filenames
 behind ACS_DEV. The single-file build must include every user-facing setting.
+
+## RenoDX HDR compatibility
+
+Keep float HDR through DLSS, sharpening and HUD composition, including the final
+copy-format checks. `src/hdr_compat.h` reconstructs packed RGB8 normals in float32
+for the checked lighting input layout; writing quantized values back to half
+float did not fix the decoder's floor/fraction errors. Restore a bound normal
+view only while the private override is still bound. This correction belongs in
+both builds. Evening exposure can be large; do not infer a failure from its
+magnitude alone. See the December 2 audit for user-confirmed scope and limits.

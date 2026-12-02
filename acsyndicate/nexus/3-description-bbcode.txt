@@ -1,0 +1,80 @@
+Assassin's Creed Syndicate (2015) never received DLSS. This ReShade add-on adds native DLAA and DLSS Super Resolution, with the HUD drawn at your screen resolution.
+
+[size=4][b]Modes[/b][/size]
+[list]
+[*][b]DLAA[/b]: 100% render size, using DLSS for anti-aliasing.
+[*][b]Quality[/b] 67%, [b]Balanced[/b] 58%, [b]Performance[/b] 50%, [b]Ultra Performance[/b] 33%: lower internal resolution, reconstructed to your screen resolution.
+[/list]
+Change modes in the ReShade Add-ons tab under [b]AC Syndicate DLSS[/b]. Settings are remembered. Quality changes take a few seconds while lighting targets rebuild.
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]NVIDIA RTX graphics card and a compatible NVIDIA driver.
+[*][url=https://reshade.me]ReShade[/url] [b]with full add-on support[/b].
+[*][b]nvngx_dlss.dll[/b] from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA's DLSS repository[/url], obtained separately. Tested with 310.8.0.
+[*]Microsoft Visual C++ x64 runtime.
+[/list]
+The release ZIP includes [b]nvngx_vsr.dll[/b] for optional video enhancement, under NVIDIA's included license. SDK source and nvngx_dlss.dll are not bundled.
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Close the game. Install ReShade for [b]ACS.exe[/b], selecting Direct3D 10/11/12 and full add-on support.
+[*]Extract [b]ACSyndicateDLSS-1.1.1.zip[/b] beside ACS.exe. Add [b]nvngx_dlss.dll[/b] in the same folder. Keep [b]nvngx_vsr.dll[/b] there for video enhancement.
+[*]When replacing a development build, remove its old loader/core files first. Keep only one copy of this add-on.
+[*]Start the game and set anti-aliasing to [b]FXAA[/b]. The add-on hooks the temporal pass the game runs after FXAA.
+[*]Open ReShade (normally Home), select Add-ons, then [b]AC Syndicate DLSS[/b] and choose a quality mode.
+[/list]
+OptiScaler is not required. Other tools replacing DLSS/DLAA can conflict. Third-party Neural Rendering plug-in compatibility has not been tested.
+
+[size=4][b]RenoDX HDR compatibility - v1.1.1[/b][/size]
+With [url=https://www.nexusmods.com/assassinscreedsyndicate/mods/157]Voosh's RenoDX AnvilNext 2 HDR add-on[/url] (20250615), this update fixes the disappearing SR HUD and corrupted faces/buildings on the FXAA path. HDR values are retained through DLSS, sharpening and HUD composition.
+
+[b]The fix is in this DLSS add-on. RenoDX itself is unchanged.[/b] Keep the original renodx-anvilnext2.addon64 installed separately, update acsdlss.addon64, and leave the game's AA on FXAA. No patched RenoDX binary is needed or included. Leave DLSS enabled initially; after initialization the F8 comparison retains the normal-buffer correction.
+
+Gameplay was checked in evening and daylight on the test PC. Native HDR DLAA, menus, videos, other HDR builds and GPUs need broader testing; the cost of the new compatibility pass is unmeasured. Steam preset detection is unchanged and unsupported executable builds still need investigation.
+
+[size=4][b]Settings[/b][/size]
+[list]
+[*][b]DLSS[/b] (F8): main switch for DLAA and DLSS SR.
+[*][b]Quality[/b]: DLAA, Quality, Balanced, Performance or Ultra Performance.
+[*][b]DLSS model[/b]: Default is the model the integration is tuned for; other choices are optional experiments.
+[*][b]Extra jitter[/b] (F7): enabled for SR by default, improving reconstruction. Native DLAA uses the game's own jitter.
+[*][b]Jitter[/b] (F9): leave on Normal.
+[*][b]Sharpness[/b]: 0 to 1, default 0.5.
+[*][b]Character motion vectors (experimental)[/b]: on by default. Adds geometry-derived motion for recognized cloth, equipment, skin and head/eye/hair draws to reduce ghosting.
+[*][b]Vehicle motion vectors (experimental)[/b]: off by default. Separate option for recognized carts and horses. Disable it if stationary carts become unstable.
+[*][b]Video Super Resolution (experimental)[/b]: on by default. Enhances recognized pre-rendered videos before UI and preserves fades.
+[*][b]VSR quality[/b]: Low / Medium / High / Ultra. Medium is the default; higher settings use more GPU time.
+[*][b]Enable hotkeys[/b]: near the bottom. Turn it off to reserve the keys for other shortcuts; overlay controls remain available.
+[/list]
+The two motion options are independent. They generate motion from the game's animated geometry; they do not increase the game's animation frame rate or guarantee coverage of every character.
+
+[size=4][b]Menus, loading and cutscenes[/b][/size]
+Menus, the map and the recognized loading room use 100% render size. Live-rendered cutscenes use native DLAA, then gameplay restores your selected SR quality.
+
+Supported pre-rendered videos receive optional VSR followed by a separate native DLAA evaluation. With VSR off, video DLAA still runs while the main DLSS switch is on. Encoded videos have no engine depth, animation vectors or jitter; DLAA uses neutral inputs and resets every frame. This does not create genuine scene data or promise compatibility with third-party Neural Rendering plug-ins.
+
+[size=4][b]Known issues[/b][/size]
+[list]
+[*]Occasionally, changing DLSS quality or transitioning from a pre-rendered video to a live cutscene can make the image too dark or too bright. Workarounds are included, but this is not fully fixed. If it persists, switch to another quality setting and back when gameplay resumes.
+[*]Some character, arm and facial ghosting remains, especially in Performance and Ultra Performance. Motion-vector coverage needs broader testing, including crowds.
+[*]Fine distant shadows and animated water can still shimmer with extra jitter. A specular filter reduces very sharp highlights but can broaden highlights on other glossy materials.
+[*]Experimental vehicle vectors are off by default. The latest stationary-cart improvement still needs visual confirmation.
+[*]DLSS, extra motion passes and video enhancement have GPU costs. FPS gains depend on the scene; controlled playback FPS for VSR is unmeasured.
+[*]Tested on one PC: RTX 5060 Laptop GPU, 2560x1440, Ubisoft Connect version. SDR and RenoDX HDR gameplay were checked; HDR modes/screens beyond the stated scope and other game builds need further testing.
+[*]The Quality control recognizes the tested executable build. On other builds it reports this; the game's own resolution menu remains available.
+[*]Other graphics settings may use unrecognized shader paths.
+[/list]
+The user confirmed the latest video-to-live lighting rebuild fixes their reported 1440p case. Other transitions and setups still need broader testing; exposure is not advertised as universally fixed.
+
+[size=4][b]Troubleshooting[/b][/size]
+If the add-on says Not running, check FXAA is selected and full ReShade add-on support is installed.
+If DLSS fails to start, check your RTX card/driver, nvngx_dlss.dll beside ACS.exe, and other DLSS mods. For a load error, also check the Visual C++ x64 runtime.
+For reports, include GPU, resolution, quality mode, whether it occurred in gameplay/video/live cutscene, and [b]acsdlss.log[/b] from the game folder.
+
+[size=4][b]Uninstall[/b][/size]
+Close the game and remove acsdlss.addon64. Remove the bundled nvngx_vsr.dll if no other add-on uses it. No game files need restoring.
+
+[size=4][b]Source and credits[/b][/size]
+[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT). Bundled NVIDIA components keep NVIDIA's license, included with the download. This software contains source code provided by NVIDIA Corporation.
+Not affiliated with Ubisoft or NVIDIA. Play offline; add-ons are used at your own risk.

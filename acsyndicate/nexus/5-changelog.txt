@@ -1,0 +1,18 @@
+1.1.1
+- Added RenoDX AnvilNext 2 20250615 gameplay compatibility while keeping FXAA selected for DLSS.
+- Fixed the HUD disappearing with RenoDX HDR and DLSS Super Resolution.
+- Preserved float HDR values through DLSS output, sharpening and HUD composition.
+- Corrected face and building corruption caused by half-float storage of packed RGB8 normals.
+- Confirmed the fix in evening and daylight gameplay on the test PC.
+- No RenoDX binary was modified; install this update to the DLSS add-on and keep the original HDR add-on.
+- Steam preset detection is unchanged; unsupported executable builds still need investigation.
+
+1.1.0
+- Improved SR reconstruction with full projection jitter, camera/inverse-matrix corrections and stable HUD constants.
+- Reduced redundant sampler/depth-correction work.
+- Added separate experimental character and vehicle motion-vector controls. Characters default on; vehicles default off.
+- Added native-size fallback for menus/loading and native DLAA for supported live cutscenes.
+- Added optional Video Super Resolution with four quality levels (on, Medium by default), followed by separate native DLAA for supported encoded videos.
+- Added persistent Enable hotkeys near the bottom of the overlay.
+- Promoted all runtime features into the single-file release; diagnostic captures/profiling stay development-only.
+- Added settled lighting rebuilds and adaptation recovery. Intermittent exposure errors can still occur after quality changes or video-to-live transitions; this remains a known issue.

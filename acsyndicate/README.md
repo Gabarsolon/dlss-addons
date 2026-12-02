@@ -5,8 +5,27 @@ native resolution, or DLSS upscaling with the HUD and menus drawn at screen
 resolution. It uses the game's own depth and camera matrices. No optical-flow
 estimates.
 
-**v1.1.0.** Tested on one PC only: 2560x1440, SDR, RTX 5060 Laptop GPU,
-Ubisoft Connect version. HDR was not tried.
+**v1.1.1.** Tested on one PC: 2560x1440, RTX 5060 Laptop GPU,
+Ubisoft Connect version. SDR and the RenoDX HDR gameplay path below were tested.
+
+## RenoDX HDR compatibility
+
+This update was checked with Voosh's RenoDX AnvilNext 2
+20250615 profile, FXAA and DLSS SR. The user confirmed the HUD returns and face
+and building corruption is gone in evening and daylight scenes.
+
+HDR scene/output, sharpening and HUD composition retain floating-point values.
+The profile also upgrades the game's packed RGB8 normal buffer to half float,
+which changes the lighting decoder's floor/fraction calculations. The add-on
+supplies a float32 reconstruction of the original RGB8 codes to matching lighting
+inputs. It preserves the source buffer and restores overridden bindings.
+
+Keep FXAA selected for DLSS. The original RenoDX profile by itself requires
+MSAA/TXAA; the FXAA correction comes from this add-on. The correction continues
+during an F8 comparison after DLSS has initialized. Its GPU overhead has not been
+measured. Native DLAA, menus, video processing and other HDR builds need broader
+verification. No patched RenoDX binary is required or included; keep the
+original `renodx-anvilnext2.addon64` installed beside this add-on.
 
 ## Requirements
 

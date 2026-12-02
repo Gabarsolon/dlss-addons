@@ -1,0 +1,16 @@
+Game: Assassin's Creed Syndicate (2015)
+Version: 1.1.1
+Category suggestion: Visuals / Graphics
+Main file: ACSyndicateDLSS-1.1.1.zip
+File name: Assassin's Creed Syndicate DLSS 1.1.1
+File description:
+DLAA and DLSS SR ReShade add-on with experimental character/vehicle motion vectors and video enhancement. Extract beside ACS.exe, obtain nvngx_dlss.dll separately, and select FXAA. Includes NVIDIA's VSR runtime and license. Read the exposure warning in the description.
+
+Off-site requirements:
+ReShade with full add-on support: https://reshade.me
+NVIDIA DLSS runtime: https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+Microsoft Visual C++ x64 runtime
+
+Permissions: Add-on source is MIT. NVIDIA runtime is separately licensed; keep its license and notices with redistribution.
+Nexus page: https://www.nexusmods.com/assassinscreedsyndicate/mods/217
+This release updates our DLSS add-on only; keep the original RenoDX HDR add-on separately.

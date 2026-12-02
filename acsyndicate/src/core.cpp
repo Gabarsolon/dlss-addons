@@ -223,7 +223,7 @@ const char kComposeSource[] = R"(
 Texture2D<float4> Scene : register(t0);
 Texture2DMS<float4, 2> Hud : register(t1);
 SamplerState Linear : register(s0);
-RWTexture2D<unorm float4> Target : register(u0);
+RWTexture2D<float4> Target : register(u0);
 float4 Load(int2 p, int2 size)
 {
 	p = clamp(p, int2(0, 0), size - 1);
@@ -249,7 +249,7 @@ float3 ScenePixel(uint2 id, float2 size)
 		weights[2][axis] = t * (0.5 + t * (2.0 - 1.5 * t));
 		weights[3][axis] = t * t * (-0.5 + 0.5 * t);
 	}
-	float3 sum = 0.0, lo = 1.0, hi = 0.0;
+	float3 sum = 0.0, lo = 3.402823466e+38, hi = -3.402823466e+38;
 	for (int y = 0; y < 4; ++y)
 		for (int x = 0; x < 4; ++x)
 		{
@@ -298,12 +298,21 @@ bool g_temporal_copy_compensated = false;
 float g_temporal_copy_shift[2] = {};
 UINT g_width_render = 0; // the size the game draws at
 
-// AMD's RCAS filter on the DLSS output (already tonemapped, 0 to 1).
+// RCAS uses the original SDR path or a reversible compression for float HDR.
 const char kSharpenSource[] = R"(
-cbuffer Constants : register(b0) { float Sharpness; float3 Padding; };
+cbuffer Constants : register(b0) { float Sharpness; float Hdr; float2 Padding; };
 Texture2D<float4> Source : register(t0);
-RWTexture2D<unorm float4> Target : register(u0);
-float3 Load(int2 p, int2 size) { return Source.Load(int3(clamp(p, int2(0, 0), size - 1), 0)).rgb; }
+RWTexture2D<float4> Target : register(u0);
+float3 Load(int2 p, int2 size)
+{
+	float3 c = Source.Load(int3(clamp(p, int2(0, 0), size - 1), 0)).rgb;
+	if (Hdr > 0)
+	{
+		c = max(c, 0.0);
+		c /= 1.0 + max(c.r, max(c.g, c.b));
+	}
+	return c;
+}
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -313,7 +322,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (any(p >= size))
 		return;
 	const float4 centre = Source.Load(int3(p, 0));
-	const float3 e = centre.rgb;
+	const float3 e = Load(p, size);
 	const float3 b = Load(p + int2(0, -1), size), d = Load(p + int2(-1, 0), size);
 	const float3 f = Load(p + int2(1, 0), size), h = Load(p + int2(0, 1), size);
 	const float3 lo = min(b, min(d, min(f, h))), hi = max(b, max(d, max(f, h)));
@@ -321,7 +330,10 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float3 hitHi = (1.0 - max(hi, e)) / min(4.0 * lo - 4.0, -1e-5);
 	const float3 limit = max(-hitLo, hitHi);
 	const float lobe = max(-0.1875, min(max(limit.r, max(limit.g, limit.b)), 0.0)) * Sharpness;
-	Target[p] = float4(saturate((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0)), centre.a);
+	float3 c = saturate((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0));
+	if (Hdr > 0)
+		c /= max(1.0 - max(c.r, max(c.g, c.b)), 1e-4);
+	Target[p] = float4(c, centre.a);
 }
 )";
 
@@ -332,6 +344,7 @@ ID3D11ShaderResourceView *g_output_srv = nullptr;
 ID3D11UnorderedAccessView *g_sharp_uav = nullptr;
 float g_sharpness = 0.0f;
 unsigned g_model = 0, g_model_created = 0;
+DXGI_FORMAT g_source_format = DXGI_FORMAT_UNKNOWN, g_output_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 // After a resolution switch DLSS could stay black (its output all zero, success
 // reported, a history reset not helping) until the feature was made anew. So it
 // is made once more shortly after each change of size.
@@ -469,6 +482,7 @@ bool init(ID3D11DeviceContext *context)
 bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UINT out_width, UINT out_height)
 {
 	if (g_feature != nullptr && color.Width == g_width && color.Height == g_height &&
+		color.Format == g_source_format &&
 		out_width == g_out_width && out_height == g_out_height && g_model == g_model_created &&
 		(g_remake_at == 0 || g_frame < g_remake_at))
 		return true;
@@ -496,6 +510,9 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 	g_height = color.Height;
 	g_out_width = out_width;
 	g_out_height = out_height;
+	g_source_format = color.Format;
+	const bool hdr = color.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || color.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS;
+	g_output_format = hdr ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
 
 	D3D11_TEXTURE2D_DESC desc = {};
 	desc.Width = g_width;
@@ -513,7 +530,7 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 	if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_motion)) ||
 		FAILED(g_device->CreateUnorderedAccessView(g_motion, nullptr, &g_motion_uav)))
 		return false;
-	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	desc.Format = g_output_format;
 	desc.Width = out_width;
 	desc.Height = out_height;
 	if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_output)) ||
@@ -537,6 +554,8 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 		ratio < 2.5f ? NVSDK_NGX_PerfQuality_Value_MaxPerf : NVSDK_NGX_PerfQuality_Value_UltraPerformance;
 	params.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
 		(g_inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
+	if (hdr)
+		params.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
 	for (const char *name : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
 			 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
 			 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance })
@@ -545,6 +564,7 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 	log_line("DLSS model %u", g_model);
 	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_params, &params);
 	log_line("DLSS create %ux%u -> %ux%u inverted=%d result=0x%08x", g_width, g_height, out_width, out_height, g_inverted, result);
+	log_line("DLSS formats: source=%u output=%u hdr=%d", color.Format, g_output_format, hdr);
 	return NVSDK_NGX_SUCCEED(result);
 }
 
@@ -1256,7 +1276,7 @@ ID3D11Texture2D *upscale(
 #ifdef ACS_DEV
 	ProfileScope sharpen_time(context, ProfileStage::Sharpen);
 #endif
-	const float values[4] = { g_sharpness, 0, 0, 0 };
+	const float values[4] = { g_sharpness, g_output_format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 1.0f : 0.0f, 0, 0 };
 	context->UpdateSubresource(g_constants, 0, nullptr, values, 0, 0);
 	context->CSSetShader(g_sharpen, nullptr, 0);
 	context->CSSetConstantBuffers(0, 1, &g_constants);
@@ -1595,7 +1615,7 @@ bool run(ID3D11DeviceContext *context, bool cinematic = false)
 				ID3D11ShaderResourceView *view = nullptr;
 				ID3D11Texture2D *result = clean.context == nullptr ? nullptr :
 					upscale(context, color, temporal, color_desc.Width, color_desc.Height, &view);
-				if (result != nullptr)
+				if (result != nullptr && target_desc.Format == g_output_format)
 				{
 #ifdef ACS_DEV
 					ProfileScope copy_time(context, ProfileStage::Copy);
@@ -1624,6 +1644,7 @@ struct HudRedirect
 	ID3D11ShaderResourceView *srv = nullptr;
 	ID3D11DepthStencilView *dsv = nullptr;
 	UINT width = 0, height = 0;
+	DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
 	bool bound = false;
 	ID3D11RenderTargetView *game_rtv = nullptr;
 	ID3D11DepthStencilView *game_dsv = nullptr;
@@ -1733,7 +1754,7 @@ void restore_hud(ID3D11DeviceContext *context)
 bool create_hud(ID3D11Device *device, const D3D11_TEXTURE2D_DESC &color, const D3D11_RENDER_TARGET_VIEW_DESC &view,
 	ID3D11DepthStencilView *game_depth)
 {
-	if (g_hud.layer != nullptr && g_hud.width == g_screen_width && g_hud.height == g_screen_height)
+	if (g_hud.layer != nullptr && g_hud.width == g_screen_width && g_hud.height == g_screen_height && g_hud.format == view.Format)
 		return true;
 	release_hud();
 	D3D11_TEXTURE2D_DESC desc = color;
@@ -1763,6 +1784,7 @@ bool create_hud(ID3D11Device *device, const D3D11_TEXTURE2D_DESC &color, const D
 	}
 	g_hud.width = g_screen_width;
 	g_hud.height = g_screen_height;
+	g_hud.format = view.Format;
 	log_line("HUD layer %ux%u, %u samples, format %d, depth %d", g_hud.width, g_hud.height, color.SampleDesc.Count,
 		view.Format, game_depth != nullptr);
 	return true;
@@ -1897,6 +1919,16 @@ void before_hud(ID3D11DeviceContext *context)
 		target_view->GetResource(&color);
 		D3D11_TEXTURE2D_DESC color_desc;
 		static_cast<ID3D11Texture2D *>(color)->GetDesc(&color_desc);
+#ifdef ACS_DEV
+		static uint64_t hud_formats = ~0ull;
+		const uint64_t formats = (uint64_t(color_desc.Format) << 32) | (uint64_t(hud_desc.Format) << 16) | uint64_t(hud_desc.ViewDimension);
+		if (formats != hud_formats)
+		{
+			hud_formats = formats;
+			log_line("HUD composition formats: scene=%u hud=%u dimension=%u output=%u scene_size=%ux%u", color_desc.Format,
+				hud_desc.Format, hud_desc.ViewDimension, g_output_format, color_desc.Width, color_desc.Height);
+		}
+#endif
 		if (hud_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2DMS && color_desc.Width == g_width_render)
 		{
 			CleanState clean(context);
@@ -1908,7 +1940,8 @@ void before_hud(ID3D11DeviceContext *context)
 			{
 				// a menu: nothing for DLSS to work on, only the HUD gets screen size
 				D3D11_SHADER_RESOURCE_VIEW_DESC read = {};
-				read.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+				read.Format = color_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS ? DXGI_FORMAT_R16G16B16A16_FLOAT :
+					color_desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM : color_desc.Format;
 				read.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
 				read.Texture2D.MipLevels = 1;
 				ready = SUCCEEDED(g_device->CreateShaderResourceView(color, &read, &plain));
@@ -1981,7 +2014,7 @@ bool at_stretch(ID3D11DeviceContext *context)
 			g_screen_height = b.Height;
 			// no HUD layer was blended this frame: upscale what is being stretched
 			if (g_final_frame != g_frame && g_temporal_frame == g_frame && super_resolution() &&
-				g_temporal_copy != nullptr && b.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+				g_temporal_copy != nullptr && b.Format == g_output_format)
 			{
 				CleanState clean(context);
 				ID3D11ShaderResourceView *upscaled = nullptr;
@@ -1996,7 +2029,7 @@ bool at_stretch(ID3D11DeviceContext *context)
 					replaced = true;
 				}
 			}
-			if (g_final_frame == g_frame && b.Width == g_out_width && b.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+			if (g_final_frame == g_frame && b.Width == g_out_width && b.Format == g_output_format)
 			{
 #ifdef ACS_DEV
 				ProfileScope copy_time(context, ProfileStage::Copy);
@@ -3271,6 +3304,8 @@ bool make_unshifted(ID3D11DeviceContext *context, Unshifted &u, ID3D11Resource *
 	return g_unshift != nullptr && g_unshift_constants != nullptr && u.srv != nullptr && u.uav != nullptr;
 }
 
+#include "hdr_compat.h"
+
 // Limit subpixel specular aliasing on the glossy white-specular encoding used
 // by water. Preserve normals, material IDs and the other specular channels.
 // A max-based roughness floor is idempotent if lighting reads the buffer twice.
@@ -3701,6 +3736,8 @@ CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *ho
 	restore_depth(context);
 	restore_shadow_rays(context);
 	restore_ao_camera(context);
+	restore_hdr_normal_view(context);
+	use_hdr_normal_view(context, hash);
 #ifdef ACS_DEV
 	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
 		cinematic_probe(context, hash);
@@ -3790,6 +3827,17 @@ CORE_EXPORT void core_stop()
 	stop_exposure_reset();
 	stop_character_motion();
 	stop_video_vsr();
+	if (g_device != nullptr && g_hdr_normals_original != nullptr)
+	{
+		ID3D11DeviceContext *context = nullptr;
+		g_device->GetImmediateContext(&context);
+		restore_hdr_normal_view(context);
+		release(context);
+	}
+	release(g_hdr_normals_shader);
+	release(g_hdr_normals_srv);
+	release(g_hdr_normals_uav);
+	release(g_hdr_normals_copy);
 #ifdef ACS_DEV
 	stop_character_probe();
 	stop_cinematic_probe();
