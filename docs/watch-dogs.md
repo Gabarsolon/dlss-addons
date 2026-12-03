@@ -327,6 +327,54 @@ resolve is unknown, saving used shader bytecode privately. Incomplete image
 sequences stop after eight presents. No game shader bytecode or disassembly
 is included in the repository or release.
 
+## December 3: light/bloom investigation (v1.2.3)
+
+User-triggered, matching DLSS-off/native-DLAA captures show nearly identical
+pre-resolve neon energy, but about half the energy remains after DLAA; RCAS
+slightly increases it, so sharpening does not explain the loss. The old
+far-highlight stabilizer also excludes many visible lamps through its fixed
+distance/brightness gates. Neither observation establishes the shadow/AO cause.
+
+An independent GPU NGX replay of the four saved input/depth/motion frames
+reproduces the energy loss. Inverting the reported jitter worsens temporal
+variation; providing explicit exposure improves both energy retention and
+relative variation. The manually captured engine exposure is a valid 1x1
+R32_FLOAT texture, approximately 11.31 in this scene. The candidate tracks a
+private GPU copy for early native DLAA and uses neutral exposure for HDR SR's
+already tonemapped image. Native paths without the recognized exposure source
+retain auto-exposure. No model is forced. NVIDIA's March 2026 programming guide
+notes that some models always use auto-exposure regardless of the supplied
+texture, so this is not assumed to affect all model overrides.
+
+Follow-up: the user confirmed SR flicker was reduced, but Quality/Balanced
+neon remained dimmer and DLAA still flickered. Native DLAA's saved neon region
+has relative variation around 0.9% immediately after the resolve, increasing
+to 14.8% before DOF. The expanded blur-input stabilizer reduces that input to
+1.8%, but the sharp scene still bypasses it. This identifies late emissive
+draws after the early resolve as a contributor. Windy City native DLAA now
+uses the existing late SR composition route at native input/output dimensions;
+its depth/motion/jitter continue through those late effects. Base-game native
+DLAA retains the previous early route.
+
+For late HDR DLAA/SR, a one-thread compute shader reads the known RenoDX b13
+settings vector and supplies `80 / game_nits` exposure, normalizing the input's
+scRGB diffuse white without scaling displayed colours. Invalid/missing settings
+fall back to 1. This follows the supported HDR shader/settings ABI and does not
+force a model. The user confirmed improved SR glow after this normalization and
+steadier native DLAA after moving the resolve; HUD/image remained correct.
+All eleven compute shaders compile/create. GPU checks pass valid/invalid
+exposure normalization and eligible lamps plus foreground/motion/dark/reset/
+depth rejection. The user's follow-up check found shadows/AO stable with the
+camera still. The single-file build and dependency check pass; exact standalone
+gameplay and broader scenes/settings/model combinations remain unverified.
+Version 1.2.3 packages this tested rendering code. Private captures, NGX replay and checks:
+`acs-audit/watchdogs-jitter-20261203`.
+
+Manual development captures now work with DLSS disabled and include pre-resolve
+colour and the engine exposure. Current-frame markers prevent labeling stale
+motion/depth/DLSS outputs as a new engine-AA baseline. Existing files can remain
+in the capture folder; frame metadata and timestamps must be checked.
+
 ## Not fixed
 
 - Text on slowly turning tyres is blurry (probably no vectors for wheels; not

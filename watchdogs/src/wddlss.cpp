@@ -1,7 +1,7 @@
 // Watch Dogs (2014) DLAA / DLSS (ReShade add-on, D3D11).
-// At full render scale, replaces the game's Temporal SMAA resolve with DLSS in
-// DLAA mode. Below it (the engine's OutputScalingFactor above 1), DLSS upscales
-// after the post processing, before the HUD, and the HUD is drawn at screen size.
+// Replaces Temporal SMAA with DLSS. SR resolves after post processing, before
+// the HUD; Windy City also uses that placement for native DLAA so late emissive
+// draws get filtered. Base-game DLAA retains the original early placement.
 // The game does not jitter its camera, so scene geometry is rasterised with a
 // sub-pixel viewport offset instead. Motion vectors come from the game's velocity
 // buffer, with camera reprojection where no object velocity was written.
@@ -139,6 +139,7 @@ Texture g_low_color, g_high_color; // upscaling: DLSS input and sharpened output
 Texture g_clean;                   // the HDR frame without invalid values
 ID3D11PixelShader *g_hdr_final = nullptr, *g_restore_ps = nullptr, *g_swapped_ps = nullptr;
 ID3D11ComputeShader *g_linear_shader = nullptr, *g_encode_shader = nullptr;
+ID3D11ComputeShader *g_display_exposure_shader = nullptr;
 bool g_hdr_frames = false; // the finished frame is 16 bit (RenoDX)
 ID3D11ComputeShader *g_mask_shader = nullptr;
 ID3D11Buffer *g_mask_scratch = nullptr, *g_mask_constants = nullptr, *g_mask_scale = nullptr;
@@ -186,7 +187,7 @@ bool g_quality_applied = false;
 bool g_dof_stable = true, g_dof_bound = false;
 std::atomic_bool g_windy_city2 = false;
 bool g_windy_dof_stable = false; // separate opt-in: accumulation ghosts with this mod
-bool g_windy_lights_stable = true; // accumulate only distant, slow-moving highlights
+bool g_windy_lights_stable = true; // accumulate slow highlights only in blur/glow inputs
 ID3D11ComputeShader *g_dof_shader = nullptr;
 ID3D11ShaderResourceView *g_dof_original = nullptr, *g_dof_replacement = nullptr;
 struct BlurHistory
@@ -222,6 +223,10 @@ uint32_t g_phase = 0;
 uint64_t g_frame = 0, g_last_resolve_frame = 0, g_last_eval_frame = 0;
 bool g_resolved = false;  // this frame's resolve has run
 bool g_last_resolve_no_history = false;
+Texture g_game_exposure, g_neutral_exposure;
+uint64_t g_game_exposure_frame = ~uint64_t(0);
+bool g_created_external_exposure = false;
+bool g_created_late_resolve = false;
 bool g_skip_copy = false; // DLSS wrote the colour target, drop the game's copy back
 bool g_reset = true;
 bool g_pause_grid = false, g_pause_grid_seen = false;
@@ -358,12 +363,13 @@ void main(uint3 id : SV_DispatchThreadID)
 	}
 	if (FarOnly > 0.5)
 	{
-		// With this game's depth constants, 1-depth < .005 is roughly beyond
-		// 50 metres. Leave nearby geometry and fast-moving pixels untouched.
+		// Cover the visible street/shop lights too, not only lamps beyond 50m.
+		// The previous .005/.5 gates rejected those lights in both DOF and
+		// bloom. This affects only the blur/glow input, never sharp scene colour.
 		const float speed = length(motion);
 		const float4 history = Finite(History.SampleLevel(Linear, before / size, 0));
 		const float peak = max(max(now.r, max(now.g, now.b)), max(history.r, max(history.g, history.b)));
-		if (near > 0.005 || speed > 0.5 || peak < 0.5)
+		if (near > 0.05 || speed > 0.5 || peak < 0.05)
 		{
 			Target[id.xy] = now;
 			return;
@@ -560,6 +566,21 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 )";
 
+// RenoDX stores its first settings vector at b13: type, peak, game and UI nits.
+// Its post-tonemap scene is in 80-nit scRGB units. Normalize DLSS's perception
+// to the renderer's diffuse white without changing the displayed scene values.
+const char kDisplayExposureSource[] = R"(
+cbuffer RenoDX : register(b0) { float4 Settings; };
+RWTexture2D<float> Target : register(u0);
+[numthreads(1, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+	const bool valid = !any(isnan(Settings)) && !any(isinf(Settings)) &&
+		Settings.x >= 0.0 && Settings.x <= 4.0 && Settings.z >= 1.0 && Settings.z <= 10000.0;
+	Target[uint2(0, 0)] = valid ? 80.0 / Settings.z : 1.0;
+}
+)";
+
 const char kEncodeSource[] = R"(
 Texture2D<float4> Source : register(t0);
 RWTexture2D<float4> Target : register(u0);
@@ -724,6 +745,7 @@ bool init()
 		create_shader(kCleanSource, sizeof(kCleanSource) - 1, &g_clean_shader) &&
 		create_shader(kLinearSource, sizeof(kLinearSource) - 1, &g_linear_shader) &&
 		create_shader(kEncodeSource, sizeof(kEncodeSource) - 1, &g_encode_shader) &&
+		create_shader(kDisplayExposureSource, sizeof(kDisplayExposureSource) - 1, &g_display_exposure_shader) &&
 		create_shader(kDepthSource, sizeof(kDepthSource) - 1, &g_depth_shader) &&
 		create_shader(kDofStableSource, sizeof(kDofStableSource) - 1, &g_dof_shader) &&
 		create_shader(kMaskSource, sizeof(kMaskSource) - 1, &g_mask_shader) && create_mask_buffers() &&
@@ -761,6 +783,19 @@ void fill_edges(ID3D11DeviceContext *context, ID3D11Resource *color)
 	}
 }
 
+bool late_resolve()
+{
+	// Windy City draws emissive/translucent lighting after the native resolve.
+	// Resolve native DLAA alongside SR, after those effects and before the HUD.
+	return g_upscaling || g_windy_city2.load(std::memory_order_relaxed);
+}
+
+bool external_exposure(bool dlaa)
+{
+	return late_resolve() || !dlaa || (g_game_exposure.resource &&
+		(g_game_exposure_frame == g_frame || g_game_exposure_frame + 1 == g_frame));
+}
+
 bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT out_width, UINT out_height)
 {
 	if (g_feature != nullptr)
@@ -769,6 +804,7 @@ bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT 
 
 	// DLAA works on the linear HDR frame, upscaling on the tonemapped one.
 	const bool dlaa = width == out_width && height == out_height;
+	g_created_late_resolve = late_resolve();
 	const float ratio = static_cast<float>(out_width) / width;
 
 	NVSDK_NGX_DLSS_Create_Params create = {};
@@ -782,8 +818,20 @@ bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT 
 		ratio < 2.5f ? NVSDK_NGX_PerfQuality_Value_MaxPerf : NVSDK_NGX_PerfQuality_Value_UltraPerformance;
 	create.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
 	g_hdr_frames = g_hdr_final != nullptr;
-	if (dlaa || g_hdr_frames)
-		create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+	const bool hdr_input = (!g_created_late_resolve && dlaa) || g_hdr_frames;
+	g_created_external_exposure = hdr_input && external_exposure(dlaa);
+	if (hdr_input)
+	{
+		create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR;
+		if (!g_created_external_exposure)
+			create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+	}
+	if (g_created_external_exposure && g_created_late_resolve && !g_neutral_exposure.resource)
+	{
+		if (!create_texture(g_neutral_exposure, DXGI_FORMAT_R32_FLOAT, 1, 1)) return false;
+		const float neutral = 1.0f;
+		context->UpdateSubresource(g_neutral_exposure.resource, 0, nullptr, &neutral, sizeof(neutral), 0);
+	}
 
 	for (const char *hint : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
 		NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
@@ -791,6 +839,9 @@ bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT 
 		g_params->Set(hint, g_model);
 	g_created_model = g_model;
 	log_line("DLSS model %u", g_model);
+	log_line("DLSS exposure: %s", g_created_external_exposure ?
+		(!g_created_late_resolve ? "game HDR exposure" : "RenoDX diffuse-white normalization") : "runtime automatic");
+	log_line("DLSS placement: %s", g_created_late_resolve ? "after lighting/bloom, before HUD" : "native temporal pass");
 	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_params, &create);
 	log_line("DLSS create %ux%u -> %ux%u result=0x%08x", width, height, out_width, out_height, result);
 	g_width = width;
@@ -807,7 +858,7 @@ bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT 
 		create_texture(g_clean, DXGI_FORMAT_R16G16B16A16_FLOAT, width, height) &&
 		create_texture(g_output, DXGI_FORMAT_R16G16B16A16_FLOAT, out_width, out_height) &&
 		create_texture(g_final, DXGI_FORMAT_R16G16B16A16_FLOAT, out_width, out_height) &&
-		(dlaa || (create_texture(g_low_color, g_hdr_frames ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, width, height) &&
+		(!g_created_late_resolve || (create_texture(g_low_color, g_hdr_frames ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, width, height) &&
 			create_texture(g_high_color, g_hdr_frames ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM, out_width, out_height)));
 }
 
@@ -817,11 +868,15 @@ bool prepare(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &desc, UIN
 	// DLSS mode chosen without it would never match the game's 16 bit frame.
 	if (g_feature != nullptr && desc.Width == g_width && desc.Height == g_height &&
 		out_width == g_out_width && out_height == g_out_height && g_hdr_frames == (g_hdr_final != nullptr) &&
-		g_created_model == g_model)
-		return true;
+		g_created_model == g_model && g_created_late_resolve == late_resolve())
+	{
+		const bool dlaa = desc.Width == out_width;
+		if (g_created_external_exposure == (((!g_created_late_resolve && dlaa) || g_hdr_frames) && external_exposure(dlaa)))
+			return true;
+	}
 	if (!create_feature(context, desc.Width, desc.Height, out_width, out_height))
 		return false;
-	if (desc.Width != out_width)
+	if (desc.Width != out_width || g_created_late_resolve)
 		return true;
 	return create_strip(g_edge_column, desc, 1, desc.Height) && create_strip(g_edge_row, desc, desc.Width, 1);
 }
@@ -839,6 +894,8 @@ bool evaluate(ID3D11DeviceContext *context, ID3D11Resource *color)
 	eval.InJitterOffsetX = g_jitter_x;
 	eval.InJitterOffsetY = g_jitter_y;
 	eval.InReset = g_reset || g_frame > g_last_eval_frame + 1;
+	if (g_created_external_exposure)
+		eval.pInExposureTexture = !g_created_late_resolve ? g_game_exposure.resource : g_neutral_exposure.resource;
 
 	const NVSDK_NGX_Result result = NGX_D3D11_EVALUATE_DLSS_EXT(context, g_feature, g_params, &eval);
 	const bool done = NVSDK_NGX_SUCCEED(result);
@@ -925,7 +982,7 @@ bool at_resolve(ID3D11DeviceContext1 *context)
 				context->ClearState();
 				context->CopyResource(color, g_clean.resource);
 
-				if (g_upscaling)
+				if (late_resolve())
 					done = true; // the frame stays unresolved, DLSS follows after the post processing
 				else
 				{
@@ -1015,6 +1072,9 @@ void compose(ID3D11DeviceContext *context, ID3D11Resource *source)
 
 	D3D11_TEXTURE2D_DESC desc;
 	static_cast<ID3D11Texture2D *>(source)->GetDesc(&desc);
+	ID3D11Buffer *hdr_settings = nullptr;
+	if (g_hdr_frames && g_created_external_exposure)
+		context->PSGetConstantBuffers(13, 1, &hdr_settings);
 
 	ID3DDeviceContextState *previous = nullptr;
 	context1->SwapDeviceContextState(g_clean_state, &previous);
@@ -1029,6 +1089,24 @@ void compose(ID3D11DeviceContext *context, ID3D11Resource *source)
 	ID3D11ShaderResourceView *srv = nullptr;
 	if (create_ui() && SUCCEEDED(g_device->CreateShaderResourceView(source, &view, &srv)))
 	{
+		if (g_hdr_frames && g_created_external_exposure && g_neutral_exposure.uav)
+		{
+			const float neutral[4] = { 1, 1, 1, 1 };
+			context1->ClearUnorderedAccessViewFloat(g_neutral_exposure.uav, neutral);
+			if (hdr_settings)
+			{
+				D3D11_BUFFER_DESC settings_desc;
+				hdr_settings->GetDesc(&settings_desc);
+				if (settings_desc.ByteWidth >= 16 && settings_desc.ByteWidth <= 4096)
+				{
+					context1->CSSetShader(g_display_exposure_shader, nullptr, 0);
+					context1->CSSetConstantBuffers(0, 1, &hdr_settings);
+					context1->CSSetUnorderedAccessViews(0, 1, &g_neutral_exposure.uav, nullptr);
+					context1->Dispatch(1, 1, 1);
+					context1->ClearState();
+				}
+			}
+		}
 		context1->CSSetShader(g_hdr_frames ? g_linear_shader : g_convert_shader, nullptr, 0);
 		context1->CSSetShaderResources(0, 1, &srv);
 		context1->CSSetUnorderedAccessViews(0, 1, &g_low_color.uav, nullptr);
@@ -1067,6 +1145,7 @@ void compose(ID3D11DeviceContext *context, ID3D11Resource *source)
 		}
 	}
 	release(srv);
+	release(hdr_settings);
 
 	context1->ClearState();
 	context1->SwapDeviceContextState(previous, nullptr);
@@ -1325,7 +1404,7 @@ void release_bias(ID3D11DeviceContext *context)
 // Whether the geometry of the draw being recorded is jittered.
 bool jittering()
 {
-	return g_enabled && !g_failed && g_jitter_mode != 4 && (g_upscaling ? !g_composed : !g_resolved) &&
+	return g_enabled && !g_failed && g_jitter_mode != 4 && (late_resolve() ? !g_composed : !g_resolved) &&
 		g_frame <= g_last_resolve_frame + 1;
 }
 
@@ -1380,7 +1459,7 @@ bool build_depth(ID3D11DeviceContext *context, ID3D11ShaderResourceView *source)
 void swap_depth(ID3D11DeviceContext *context, ID3D11DeviceChild *shader, bool compute)
 {
 	// In DLAA mode the passes after the resolve (depth of field) read it too.
-	const bool resolved_dlaa = g_enabled && !g_failed && g_resolved && !g_upscaling && g_jitter_mode != 4;
+	const bool resolved_dlaa = g_enabled && !g_failed && g_resolved && !late_resolve() && g_jitter_mode != 4;
 	if (!g_fix_depth || shader == nullptr || g_depth_copy.srv == nullptr || !(jittering() || resolved_dlaa))
 		return;
 	uint32_t slots = 0;
@@ -1456,7 +1535,7 @@ bool apply_viewport(ID3D11DeviceContext *context, bool fullscreen, bool ui)
 	// When upscaling, the whole frame up to DLSS has to be jittered the same way,
 	// including the effects drawn after the game's resolve.
 	const bool active = g_enabled && !g_failed && !ui && g_jitter_mode != 4 &&
-		(g_upscaling ? !g_composed : !g_resolved) && g_frame <= g_last_resolve_frame + 1;
+		(late_resolve() ? !g_composed : !g_resolved) && g_frame <= g_last_resolve_frame + 1;
 	if (active && !fullscreen)
 	{
 		ID3D11DepthStencilView *dsv = nullptr;
@@ -1517,6 +1596,32 @@ void restore_dof(ID3D11DeviceContext *context)
 
 // Each blur input owns its history: the bloom extractor reads a different,
 // post-DOF colour image and must never re-use the DOF history from this frame.
+void track_game_exposure(ID3D11DeviceContext *context)
+{
+	if (!g_device) return;
+	ID3D11ShaderResourceView *view = nullptr;
+	ID3D11Resource *resource = nullptr;
+	ID3D11Texture2D *texture = nullptr;
+	context->PSGetShaderResources(1, 1, &view);
+	if (view) view->GetResource(&resource);
+	if (resource && SUCCEEDED(resource->QueryInterface(&texture)))
+	{
+		D3D11_TEXTURE2D_DESC desc;
+		texture->GetDesc(&desc);
+		if (desc.Width == 1 && desc.Height == 1 && desc.ArraySize == 1 &&
+			desc.MipLevels == 1 && desc.SampleDesc.Count == 1 && desc.Format == DXGI_FORMAT_R32_FLOAT &&
+			(g_game_exposure.resource || create_texture(g_game_exposure, DXGI_FORMAT_R32_FLOAT, 1, 1)))
+		{
+			// DLAA runs earlier in the frame and uses the preceding frame's smooth
+			// eye adaptation. Keep our own copy so engine ping-pong writes cannot
+			// change the resource while NGX consumes it. No GPU/CPU round trip.
+			context->CopyResource(g_game_exposure.resource, texture);
+			g_game_exposure_frame = g_frame;
+		}
+	}
+	release(texture); release(resource); release(view);
+}
+
 void stabilize_blur_input(ID3D11DeviceContext *context, BlurHistory &history, bool far_only)
 {
 	ID3D11ShaderResourceView *source = nullptr;
@@ -1563,9 +1668,9 @@ void stabilize_blur_input(ID3D11DeviceContext *context, BlurHistory &history, bo
 	ID3DDeviceContextState *previous = nullptr;
 	context1->SwapDeviceContextState(g_clean_state, &previous);
 	context1->ClearState();
-	// DLAA's colour has already been resolved; SR's scene is still jittered.
-	const float jitter_x = g_upscaling ? g_jitter_x : 0.0f;
-	const float jitter_y = g_upscaling ? g_jitter_y : 0.0f;
+	// Late DLAA/SR are still jittered; base-game early DLAA is already resolved.
+	const float jitter_x = late_resolve() ? g_jitter_x : 0.0f;
+	const float jitter_y = late_resolve() ? g_jitter_y : 0.0f;
 	const float values[4] = { history.jitter_x - jitter_x, history.jitter_y - jitter_y,
 		reset ? 1.0f : 0.0f, far_only ? 1.0f : 0.0f };
 	history.jitter_x = jitter_x; history.jitter_y = jitter_y;
@@ -1701,7 +1806,8 @@ bool capture_resource(ID3D11DeviceContext *context, ID3D11Resource *resource, co
 
 void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
 {
-	if (!g_sequence_frames || !g_enabled || g_failed || !g_device) return;
+	// A manually requested engine-AA baseline must remain capturable with DLSS off.
+	if (!g_sequence_frames || !g_device) return;
 	const unsigned index = 4 - g_sequence_frames;
 	const auto save = [&](ID3D11Resource *resource, const wchar_t *stage) {
 		wchar_t name[96];
@@ -1713,6 +1819,15 @@ void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
 		ID3D11Resource *target = bound_target(context);
 		save(target, L"after-resolve");
 		release(target);
+	}
+	else if (hash == kCopyBackHash)
+	{
+		ID3D11ShaderResourceView *view = nullptr;
+		ID3D11Resource *source = nullptr;
+		context->PSGetShaderResources(0, 1, &view);
+		if (view) view->GetResource(&source);
+		save(source, L"after-native-resolve");
+		release(source); release(view);
 	}
 	if (hash == kDofDownHash)
 	{
@@ -1731,9 +1846,20 @@ void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
 		if (srv) srv->GetResource(&source);
 		save(source, L"bloom-source");
 		release(source); release(srv);
+		// The engine's exposure is a separate tiny texture, not scene radiance.
+		context->PSGetShaderResources(1, 1, &srv);
+		if (srv) srv->GetResource(&source);
+		save(source, L"engine-exposure");
+		release(source); release(srv);
 	}
 	if (hash == kResolveHash || hash == kResolveNoHistoryHash)
 	{
+		ID3D11ShaderResourceView *view = nullptr;
+		ID3D11Resource *source = nullptr;
+		context->PSGetShaderResources(1, 1, &view);
+		if (view) view->GetResource(&source);
+		save(source, L"before-resolve");
+		release(source); release(view);
 		// Preserve the actual engine reprojection constants, including frozen
 		// current/previous camera matrices, rather than inferring pause from draws.
 		for (UINT slot = 0; slot < 2; ++slot)
@@ -1770,16 +1896,24 @@ void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
 		g_sequence_ui_frame = g_frame;
 		ID3D11Resource *target = bound_target(context);
 		save(target, L"before-ui");
-		save(g_motion.resource, L"motion");
-		save(g_depth.resource, L"depth");
+		if (g_inputs_frame == g_frame)
+		{
+			save(g_motion.resource, L"motion");
+			save(g_depth.resource, L"depth");
+		}
+		if (g_created_external_exposure)
+			save(g_created_late_resolve ? g_neutral_exposure.resource : g_game_exposure.resource, L"dlss-exposure");
 		if (g_dof_history.frame == g_frame) save(g_dof_history.colour[g_dof_history.index].resource, L"dof-input");
 		if (g_bloom_history.frame == g_frame) save(g_bloom_history.colour[g_bloom_history.index].resource, L"bloom-input");
 		release(target);
 	}
 	if (hash == kFinalHash)
 	{
-		save(g_output.resource, L"dlss-output");
-		save(g_final.resource, L"post-sharpen");
+		if (g_enabled && !g_failed && g_last_eval_frame == g_frame)
+		{
+			save(g_output.resource, L"dlss-output");
+			save(g_final.resource, L"post-sharpen");
+		}
 		ID3D11Resource *source = nullptr;
 		ID3D11ShaderResourceView *srv = nullptr;
 		context->PSGetShaderResources(0, 1, &srv);
@@ -1787,9 +1921,10 @@ void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
 		save(g_composed && g_ui ? g_ui : source, L"menu");
 		if (g_sequence_log)
 		{
-			fprintf(g_sequence_log, "frame=%u game-frame=%llu size=%ux%u output=%ux%u SR=%d HDR=%d inputs=%d jitter=(%.6f,%.6f) jittered=%u\n",
+			fprintf(g_sequence_log, "frame=%u game-frame=%llu size=%ux%u output=%ux%u SR=%d HDR=%d inputs=%d jitter=(%.6f,%.6f) jittered=%u enabled=%d failed=%d\n",
 				index, g_frame, g_width, g_height, g_out_width, g_out_height, g_upscaling,
-				g_hdr_frames, g_inputs_frame == g_frame, g_jitter_x, g_jitter_y, g_jittered_draws);
+				g_hdr_frames, g_inputs_frame == g_frame, g_jitter_x, g_jitter_y, g_jittered_draws,
+				g_enabled, g_failed);
 			fflush(g_sequence_log);
 		}
 		release(source); release(srv);
@@ -2016,6 +2151,8 @@ bool handle_draw(command_list *cmd_list)
 	}
 	const bool stable_dof = g_windy_city2.load(std::memory_order_relaxed) ? g_windy_dof_stable : g_dof_stable;
 	const bool stable_lights = g_windy_city2.load(std::memory_order_relaxed) && g_windy_lights_stable;
+	if (hash == kWindyBloomDownHash)
+		track_game_exposure(context);
 	if (hash == kDofDownHash && g_dof && ((stable_dof && g_upscaling) || stable_lights) &&
 		g_enabled && !g_failed && !g_composed &&
 		g_inputs_frame == g_frame)
@@ -2026,11 +2163,11 @@ bool handle_draw(command_list *cmd_list)
 	if (hash == kDofHash && !g_dof)
 		return pass_through(context, 0);
 
-	if (!g_enabled || g_failed || (g_inputs_frame != g_frame && !(menu && g_upscaling && g_feature != nullptr)))
+	if (!g_enabled || g_failed || (g_inputs_frame != g_frame && !(menu && late_resolve() && g_feature != nullptr)))
 		return false;
 	if (hash == kSmaaBlendHash)
 		return pass_through(context, 1); // the spatial SMAA would blur DLSS's input or output
-	if (!g_upscaling)
+	if (!late_resolve())
 		return false;
 
 	if (hash == kFinalHash)
@@ -2511,9 +2648,15 @@ void shutdown()
 	release(g_clean_shader);
 	release(g_linear_shader);
 	release(g_encode_shader);
+	release(g_display_exposure_shader);
 	release(g_restore_ps);
 	release(g_hdr_final);
 	release(g_depth_copy);
+	release(g_game_exposure);
+	release(g_neutral_exposure);
+	g_game_exposure_frame = ~uint64_t(0);
+	g_created_external_exposure = false;
+	g_created_late_resolve = false;
 	release(g_depth_shader);
 	release(g_dof_shader);
 	for (auto *history : { &g_dof_history, &g_bloom_history })

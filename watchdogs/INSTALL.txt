@@ -1,4 +1,4 @@
-Watch Dogs DLSS 1.2.2
+Watch Dogs DLSS 1.2.3
 
 Requires an NVIDIA RTX GPU, ReShade with full add-on support, and nvngx_dlss.dll
 from NVIDIA/DLSS. Those dependencies and game files are not included.
@@ -24,8 +24,11 @@ The overlay controls remain usable and your preference is remembered.
 
 WINDY CITY II 1.3.0
 Supported in DLAA and SR. Full-frame Stable depth of field defaults off for this
-mod; Stabilize distant lights filters far highlights for DOF and bloom. Some
-flicker remains. This does not change the DLSS model or preset.
+mod; Stabilize distant lights filters slow highlights for DOF and bloom,
+including nearby street/shop lamps. DLAA now resolves after the mod's late
+lighting effects, still at native resolution. HDR reconstruction normalizes
+exposure to RenoDX's diffuse-white setting. Keep jitter Normal at strength 1.
+Some flicker can remain. This does not force a DLSS model or preset.
 
 HDR needs the SEPARATE optional RenoDX-WindyCityII-1.2.1.zip download.
 The original RenoDX build does not recognize Windy City's tonemap shaders. Back

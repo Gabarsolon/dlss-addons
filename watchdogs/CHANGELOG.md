@@ -1,5 +1,28 @@
 # Watch Dogs DLSS
 
+## 1.2.3 — 2026-12-03
+
+- Resolve Windy City II native DLAA after late lighting/bloom effects, before
+  the HUD, at native resolution. Those effects previously bypassed DLAA's
+  temporal filtering. Base-game DLAA retains its previous early placement.
+- Normalize HDR late DLAA/SR exposure to RenoDX's configured diffuse white,
+  improving neon glow in Quality/Balanced without lowering jitter strength.
+  Invalid or unavailable settings use neutral exposure. Model selection and
+  runtime overrides are preserved; some models always use auto-exposure.
+- Extend the existing slow-highlight blur/glow filter to visible street/shop
+  lamps that its previous distance/brightness limits excluded.
+- Allow development-only manual captures with DLSS disabled and include
+  pre-resolve colour and exposure values. Diagnostics remain out of releases.
+
+Validation: the user confirmed improved SR glow, steadier DLAA with a correct
+HUD/image, and stable shadows/AO with the camera still in the tested scene.
+All eleven compute shaders compile/create. GPU checks pass exposure scaling,
+invalid-settings fallback and lamp filtering/rejection; the single-file build
+and package/dependency checks pass. The exact standalone binary has not had a
+separate gameplay session. Broader scenes/settings/models remain unverified;
+small distant flicker and the moving white-edge report are not claimed fixed.
+The optional RenoDX HDR package remains at 1.2.1; replace only wddlss.addon64.
+
 ## 1.2.2 — 2026-12-03
 
 - Recognize the history-free resolve used during the motel exit transition.

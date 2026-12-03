@@ -4,14 +4,15 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Version: 1.2.2.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.3.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
 
-Version 1.2.2 fixes DLSS temporarily stopping after leaving the motel by
-recognizing an additional scene-transition resolve. The user confirmed the
-transition no longer interrupts DLSS. The model selector and optional RenoDX
-motion-blur-off brightness fix from 1.2.1 remain available; the optional HDR
-download stays at 1.2.1 and does not need replacing for this update.
+Version 1.2.3 improves Windy City II light stability and HDR neon glow without
+lowering jitter strength. Native DLAA now includes the mod's late light effects;
+HDR reconstruction normalizes exposure to RenoDX's diffuse-white setting.
+The user confirmed improved SR glow, steadier DLAA and stable shadows/AO in the
+tested scene. The motel-transition fix from 1.2.2 remains included. The optional
+RenoDX download stays at 1.2.1 and does not need replacing for this update.
 
 ## Requirements
 
@@ -76,11 +77,11 @@ ReShade overlay, Add-ons tab, **Watch Dogs DLSS**:
 | Jitter | F9 | Sign of the camera jitter. Leave on *Normal* |
 | Quality | | DLAA 100%, Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%. Applies at once and is remembered |
 | DLSS model | | Default, J, K, L, M or legacy E. Defaults to the runtime's choice. Remembered; changing it recreates DLSS with a fresh history without restarting. Runtime support and driver overrides determine the effective model |
-| Jitter strength | | Default 1.0. Lower it if something small still flickers |
+| Jitter strength | | Default 1.0. Leave at 1 for full temporal sampling; reducing it is a diagnostic tradeoff that can worsen image quality |
 | Texture mip offset | | Texture sharpness when upscaling, default -0.5. Higher is blurrier |
 | Depth of field | | The game has no option for it. Off removes the blur of distant things |
 | Stable depth of field | | Stops distant lights flickering in the blur when upscaling. Defaults off with Windy City II because its accumulation can ghost |
-| Stabilize distant lights | | Windy City II filter, on by default. Accumulates only far, slow-moving highlights feeding depth of field and bloom; some flicker remains |
+| Stabilize distant lights | | Windy City II filter, on by default. Accumulates slow highlights feeding depth of field and bloom, including nearby street/shop lamps; some flicker can remain |
 | Car headlight shadows (Windy City II) | | Optional prepared asset switch. Restores the ten ordinary headlight shadow flags; changes apply at the next game launch |
 | Depth correction | | Leave on. Off brings back flicker in lights |
 | Sharpness | | 0 (off) to 1, RCAS applied to the DLSS output. Lower it if thin wires look jagged |
@@ -148,7 +149,9 @@ game closed. Set it back to `1` if you remove the add-on.
 - **Depth correction.** The game turns depth back into positions assuming no
   jitter, which made lit surfaces flicker. Shaders that read the scene depth get a
   copy with the offset removed. DLSS gets the real one.
-- **DLAA.** DLSS replaces the temporal resolve, on the linear HDR frame.
+- **DLAA.** Base-game DLAA replaces the temporal resolve on the linear HDR
+  frame. Windy City II DLAA resolves later, after lighting/bloom and before
+  the HUD, at native resolution, so late emissive effects also get filtered.
 - **Upscaling.** The resolve and the spatial SMAA are skipped. DLSS runs on the
   tonemapped frame just before the HUD, the HUD is redirected to a screen-sized
   target, and the game's last copy shows that target.
@@ -199,13 +202,30 @@ recognised resolve. Used pixel/vertex shader bytecode is saved privately in
 consecutive frames in `wddlss-sequence-capture`: scene colour after the resolve
 and before depth of field, original/stabilized blur and bloom inputs, bloom at
 tonemapping, pre-UI colour, DLSS output before/after sharpening, final UI colour,
-motion, depth and the engine's resolve constants. Readbacks cause
+motion, depth and the engine's resolve constants. Manual captures also work
+with DLSS disabled for engine-AA comparisons, recording the pre-resolve scene,
+native resolve and tiny engine-exposure texture. Motion/depth and DLSS outputs
+are saved only when produced that frame; old files in the folder can remain,
+so use `frames.txt` and timestamps to identify valid stages. Readbacks cause
 capture hitches and can use several hundred MB; these are development diagnostics.
 The binary textures have five little-endian uint32 header values (magic
 `0x57444831`, width, height, depth, DXGI resource format), then tightly packed
 rows. The resolve constants are raw buffer bytes; `frames.txt` records jitter
 and mode. An empty `wddlss_capture_sequence` file arms an image sequence. The
 older `wddlss_trace` trigger arms only metadata at the next SR gameplay frame.
+
+Version 1.2.3 lighting path: Windy City native DLAA now resolves after the
+late lighting/bloom effects, before the HUD, at native resolution. HDR late
+DLAA/SR use exposure normalized to RenoDX's diffuse-white setting, read on the
+GPU from its settings buffer. Missing/invalid settings fall back to neutral
+exposure. Base-game early DLAA retains its previous placement/exposure fallback.
+The existing distant-light checkbox now covers more visible street/shop lights
+in the blur/glow inputs. No model is forced; models that require auto-exposure
+can ignore an external value. All eleven compute shaders compile/create; GPU
+checks cover normalization and stabilization/rejection. The user confirmed
+improved SR glow and steadier native DLAA with a correct HUD/image, then reported
+stable shadows/AO with the camera still. Exact standalone gameplay and broader
+scene/settings/model validation remain pending.
 
 The installer backs up replaced files in `bin\_wddlss_dev_backups`. To restore a
 single-file build, close the game, restore that backup's `wddlss.addon64` and
