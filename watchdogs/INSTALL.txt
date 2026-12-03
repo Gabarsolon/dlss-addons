@@ -1,4 +1,4 @@
-Watch Dogs DLSS 1.2.1
+Watch Dogs DLSS 1.2.2
 
 Requires an NVIDIA RTX GPU, ReShade with full add-on support, and nvngx_dlss.dll
 from NVIDIA/DLSS. Those dependencies and game files are not included.

@@ -4,12 +4,14 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Version: 1.2.1.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.2.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
 
-Version 1.2.1 adds the persistent DLSS model selector described below. The
-optional HDR update fixes inactive Game Brightness with Windy City II when
-motion blur is disabled. The user confirmed the corrected brightness controls.
+Version 1.2.2 fixes DLSS temporarily stopping after leaving the motel by
+recognizing an additional scene-transition resolve. The user confirmed the
+transition no longer interrupts DLSS. The model selector and optional RenoDX
+motion-blur-off brightness fix from 1.2.1 remain available; the optional HDR
+download stays at 1.2.1 and does not need replacing for this update.
 
 ## Requirements
 
@@ -191,7 +193,9 @@ Changes to `src/dev_loader.cpp` or `src/dev_api.h` still require a restart.
 
 For diagnosis, press **F10** or use the development overlay's capture button.
 `wddlss-trace.log` records one frame's shader hashes, HUD detection, composition
-state, viewport and render-target/input sizes. The same action saves four
+state, viewport and render-target/input sizes, including draws before any
+recognised resolve. Used pixel/vertex shader bytecode is saved privately in
+`wddlss-pass-capture` to diagnose missing shader variants. The same action saves four
 consecutive frames in `wddlss-sequence-capture`: scene colour after the resolve
 and before depth of field, original/stabilized blur and bloom inputs, bloom at
 tonemapping, pre-UI colour, DLSS output before/after sharpening, final UI colour,

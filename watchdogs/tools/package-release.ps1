@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.2.1',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.2.2',
     [string]$RenoDxBinary
 )
 $ErrorActionPreference = 'Stop'

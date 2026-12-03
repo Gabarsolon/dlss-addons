@@ -306,6 +306,27 @@ reset when the requested model changes. Invalid saved values become Default.
 The loader ABI and hotkey placement are unchanged. Both builds pass and the core
 hot-reloaded successfully with Default; manual alternate-model testing is pending.
 
+## December 3: motel transition resolve
+
+The manually triggered capture while leaving the motel showed a real gap in
+resolve recognition: `e7dd353d` wrote the scene immediately before the known
+copy-back pass. Its depth/colour/velocity inputs at t0/t1/t2 and viewport/AA
+constants match the existing history-free resolve. It is now mapped to that
+path without treating the hash alone as evidence of Windy City installation.
+DLSS history resets once on entering or leaving a history-free resolve.
+
+The live development core logged successful native DLAA evaluation on the
+additional path, and the user confirmed the motel exit no longer stops DLSS.
+This establishes the local reproduction, not the reporter's untested setup.
+The standalone 1.2.2 uses the same rendering change; the optional RenoDX file
+remains 1.2.1. A separate motion-dependent white/dithered edge band remains
+unresolved and is not included in this fix.
+
+Development-only manual F10 traces now retain upstream passes even when the
+resolve is unknown, saving used shader bytecode privately. Incomplete image
+sequences stop after eight presents. No game shader bytecode or disassembly
+is included in the repository or release.
+
 ## Not fixed
 
 - Text on slowly turning tyres is blurry (probably no vectors for wheels; not

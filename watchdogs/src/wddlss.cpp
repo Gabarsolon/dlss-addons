@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "headlight_shadows.h"
 #ifdef WDDLSS_DEV
@@ -47,6 +48,9 @@ bool is_d3d11(device *device)
 
 constexpr uint32_t kResolveHash = 0x3b0f9412;  // Temporal SMAA resolve
 constexpr uint32_t kResolveNoHistoryHash = 0x679f923e; // the variant used when upscaling
+// History-free scene-transition variant, captured after leaving the motel.
+// It retains depth/colour/velocity at t0/t1/t2 and the same cb0/cb1 layout.
+constexpr uint32_t kResolveTransitionHash = 0xe7dd353d;
 constexpr uint32_t kCopyBackHash = 0xbb902126; // gamma decode of the history into the colour target
 constexpr uint32_t kSmaaBlendHash = 0x1a091913; // last pass of the spatial SMAA after tonemapping
 constexpr uint32_t kFinalHash = 0xd7160b9a;    // copy of the finished frame to the back buffer
@@ -107,9 +111,12 @@ FILE *g_log = nullptr;
 FILE *g_trace = nullptr;
 bool g_trace_requested = false;
 std::unordered_map<uint64_t, uint32_t> g_raw_shaders;
+std::unordered_map<uint32_t, std::vector<uint8_t>> g_shader_bytecode;
+std::unordered_set<uint32_t> g_dumped_shaders;
 bool g_hdr_capture_armed = false;
 ID3D11Resource *g_hdr_capture_target = nullptr;
 unsigned g_sequence_frames = 0;
+uint64_t g_sequence_deadline = 0;
 uint64_t g_sequence_ui_frame = ~uint64_t(0);
 FILE *g_sequence_log = nullptr;
 #endif
@@ -214,6 +221,7 @@ float g_jitter_x = 0.0f, g_jitter_y = 0.0f; // viewport offset of the current fr
 uint32_t g_phase = 0;
 uint64_t g_frame = 0, g_last_resolve_frame = 0, g_last_eval_frame = 0;
 bool g_resolved = false;  // this frame's resolve has run
+bool g_last_resolve_no_history = false;
 bool g_skip_copy = false; // DLSS wrote the colour target, drop the game's copy back
 bool g_reset = true;
 bool g_pause_grid = false, g_pause_grid_seen = false;
@@ -1875,7 +1883,8 @@ void capture_hdr_pass(ID3D11DeviceContext *context, ID3D11PixelShader *shader)
 
 void trace_draw(ID3D11DeviceContext *context, uint32_t hash, uint32_t vertex_hash, bool ui)
 {
-	if (!g_trace || (!g_resolved && !ui)) return;
+	// An unrecognised resolve is itself a capture target: retain upstream draws.
+	if (!g_trace) return;
 	ID3D11PixelShader *ps = nullptr;
 	ID3D11VertexShader *vs = nullptr;
 	ID3D11RenderTargetView *rtv = nullptr;
@@ -1892,6 +1901,25 @@ void trace_draw(ID3D11DeviceContext *context, uint32_t hash, uint32_t vertex_has
 		if (p != g_raw_shaders.end()) raw_ps = p->second;
 		if (v != g_raw_shaders.end()) raw_vs = v->second;
 	}
+	const auto dump_shader = [&](uint32_t raw, const wchar_t *stage) {
+		if (!raw || !g_dumped_shaders.insert(raw).second) return;
+		std::vector<uint8_t> code;
+		{
+			const std::lock_guard<std::mutex> lock(g_shader_mutex);
+			const auto entry = g_shader_bytecode.find(raw);
+			if (entry != g_shader_bytecode.end()) code = entry->second;
+		}
+		if (code.empty()) return;
+		wchar_t filename[96];
+		swprintf_s(filename, L"\\wddlss-pass-capture\\%08x.%ls.cso", raw, stage);
+		if (FILE *file = _wfopen((g_dir + filename).c_str(), L"wb"))
+		{
+			fwrite(code.data(), 1, code.size(), file);
+			fclose(file);
+		}
+	};
+	dump_shader(raw_ps, L"ps");
+	dump_shader(raw_vs, L"vs");
 	D3D11_VIEWPORT vp = {}; UINT count = 1;
 	context->RSGetViewports(&count, &vp);
 	fprintf(g_trace, "ps=%08x/%08x vs=%08x/%08x ui=%d composed=%d inputs=%d viewport=%.0fx%.0f",
@@ -1964,9 +1992,17 @@ bool handle_draw(command_list *cmd_list)
 		if (g_device == nullptr)
 			context->GetDevice(&g_device);
 
+		const bool no_history = hash == kResolveNoHistoryHash;
+		const bool changed = no_history != g_last_resolve_no_history;
+		if (changed) g_reset = true;
+		g_last_resolve_no_history = no_history;
 		g_last_resolve_frame = g_frame;
 		g_resolved = true;
 		g_skip_copy = at_resolve(context1);
+		if (changed)
+			log_line("resolve %s at frame %llu: inputs=%d evaluated=%d SR=%d failed=%d",
+				no_history ? "without game history" : "with game history", g_frame,
+				g_inputs_frame == g_frame, g_last_eval_frame == g_frame, g_upscaling, g_failed);
 		context1->Release();
 		return g_skip_copy;
 	}
@@ -2129,6 +2165,7 @@ void on_init_pipeline(device *device, pipeline_layout, uint32_t count, const pip
 		{
 			const std::lock_guard<std::mutex> lock(g_shader_mutex);
 			g_raw_shaders[handle.handle] = hash;
+			g_shader_bytecode.try_emplace(hash, bytes, bytes + desc->code_size);
 		}
 #endif
 		if (pixel)
@@ -2136,7 +2173,7 @@ void on_init_pipeline(device *device, pipeline_layout, uint32_t count, const pip
 			const uint32_t mapped = game_hash(hash);
 			if (mapped != hash)
 				g_windy_city2.store(true, std::memory_order_relaxed);
-			hash = mapped;
+			hash = mapped == kResolveTransitionHash ? kResolveNoHistoryHash : mapped;
 		}
 
 		if (pixel && (hash == kRenodxFinalHash || hash == kRenodxRebuiltFinalHash || hash == kRenodxWindyFinalHash))
@@ -2235,6 +2272,13 @@ void on_present(effect_runtime *runtime)
 
 	++g_frame;
 #ifdef WDDLSS_DEV
+	if (g_sequence_frames && g_frame >= g_sequence_deadline)
+	{
+		g_sequence_frames = 0;
+		if (g_sequence_log) fclose(g_sequence_log);
+		g_sequence_log = nullptr;
+		log_line("Image sequence stopped: final pass was not recognised within eight frames");
+	}
 	static bool f10_down = false;
 	const bool f10 = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
 	const bool capture_key = g_hotkeys_enabled && f10 && !f10_down;
@@ -2244,6 +2288,7 @@ void on_present(effect_runtime *runtime)
 	{
 		DeleteFileW(sequence_request.c_str());
 		g_sequence_frames = 4;
+		g_sequence_deadline = g_frame + 8;
 		CreateDirectoryW((g_dir + L"\\wddlss-sequence-capture").c_str(), nullptr);
 		g_sequence_log = _wfopen((g_dir + L"\\wddlss-sequence-capture\\frames.txt").c_str(), L"w");
 		log_line("Four-frame image/resolve-constant capture armed");
@@ -2265,9 +2310,12 @@ void on_present(effect_runtime *runtime)
 	{
 		g_trace_requested = false;
 		if (requested) DeleteFileW(request.c_str());
+		CreateDirectoryW((g_dir + L"\\wddlss-pass-capture").c_str(), nullptr);
+		g_dumped_shaders.clear();
 		g_trace = _wfopen((g_dir + L"\\wddlss-trace.log").c_str(), L"w");
-		if (g_trace) fprintf(g_trace, "core built %s %s; frame=%llu; render=%ux%u output=%ux%u HDR=%d\n",
-			__DATE__, __TIME__, g_frame, g_width, g_height, g_out_width, g_out_height, g_hdr_frames);
+		if (g_trace) fprintf(g_trace, "core built %s %s; frame=%llu last-resolve=%llu enabled=%d failed=%d render=%ux%u output=%ux%u HDR=%d\n",
+			__DATE__, __TIME__, g_frame, g_last_resolve_frame, g_enabled, g_failed,
+			g_width, g_height, g_out_width, g_out_height, g_hdr_frames);
 	}
 	f10_down = f10;
 #endif
@@ -2602,6 +2650,8 @@ void dev_stop()
 		g_shaders.clear();
 		g_depth_slots.clear();
 		g_raw_shaders.clear();
+		g_shader_bytecode.clear();
+		g_dumped_shaders.clear();
 	}
 	log_line("development core stopped");
 	if (g_log) fclose(g_log);

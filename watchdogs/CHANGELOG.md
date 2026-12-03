@@ -1,5 +1,23 @@
 # Watch Dogs DLSS
 
+## 1.2.2 — 2026-12-03
+
+- Recognize the history-free resolve used during the motel exit transition.
+  Previously this could temporarily stop DLSS and show the misleading
+  "Resolve pass not running" warning despite Temporal SMAA being selected.
+- Reset DLSS history when entering or leaving a history-free resolve.
+- Improve development-only manual captures to include unrecognized upstream
+  passes and stop incomplete image sequences after eight frames. These
+  diagnostics are excluded from the standalone release.
+
+Validation: the captured shader's depth, colour, velocity and constant-buffer
+layout matches the supported resolve inputs. The updated development core
+evaluated DLAA on the additional pass, and the user confirmed that leaving
+the motel no longer interrupts DLSS. The exact standalone binary has not had
+a separate gameplay session; the affected reporter's installation remains
+untested. This update does not fix the separately reported moving white band
+at the screen edges. The optional RenoDX HDR package remains at 1.2.1.
+
 ## 1.2.1 — 2026-12-03
 
 - Add a persistent DLSS model dropdown: Default, J, K, L, M and legacy E.
