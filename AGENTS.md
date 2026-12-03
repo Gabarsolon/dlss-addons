@@ -99,6 +99,9 @@ it, the install notes and the licence.
   versioned packages, publish both, and verify both services before calling the
   release complete. Report direct links. Keep main DLSS and optional RenoDX
   packages separate, and check Nexus categories/primary status after uploading.
+  Keep a clean BBCode authoring source for Nexus descriptions. GET responses may
+  contain rendered HTML/entity-escaped breaks: never repost them verbatim as
+  authoring text. Verify that updates do not display literal `<br>` tags.
 - For HDR brightness fixes, reproduce shader-changing graphics options such as
   motion blur and anti-aliasing. Check Game Brightness separately from UI
   Brightness in the relevant DLAA/SR paths; add-on loading and a working HUD
