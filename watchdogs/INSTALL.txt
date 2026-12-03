@@ -1,4 +1,4 @@
-Watch Dogs DLSS 1.2.0
+Watch Dogs DLSS 1.2.1
 
 Requires an NVIDIA RTX GPU, ReShade with full add-on support, and nvngx_dlss.dll
 from NVIDIA/DLSS. Those dependencies and game files are not included.
@@ -8,6 +8,9 @@ INSTALL / UPDATE (game closed)
 2. Put nvngx_dlss.dll alongside it if it is not already installed.
 3. Set the game's anti-aliasing to Temporal SMAA.
 4. Open ReShade > Add-ons > Watch Dogs DLSS / Watch Dogs DLAA to choose quality.
+5. Optional: choose a DLSS model. Default follows the installed runtime; J, K,
+   L, M and legacy E are requests whose support depends on that runtime/driver.
+   Changes apply without restarting and are remembered.
 
 If you used our DEVELOPMENT LOADER, replace its wddlss.addon64 with this file.
 Move wddlss_core.dll and wddlss-development.json into a backup folder while the
@@ -24,10 +27,12 @@ Supported in DLAA and SR. Full-frame Stable depth of field defaults off for this
 mod; Stabilize distant lights filters far highlights for DOF and bloom. Some
 flicker remains. This does not change the DLSS model or preset.
 
-HDR needs the SEPARATE optional RenoDX-WindyCityII-1.2.0.zip download.
+HDR needs the SEPARATE optional RenoDX-WindyCityII-1.2.1.zip download.
 The original RenoDX build does not recognize Windy City's tonemap shaders. Back
 up the old RenoDX add-on outside bin, then install only the compatibility build.
 See its README. HDR is optional; the main DLSS add-on also works without it.
+The 1.2.1 HDR update covers the tonemap used with motion blur OFF. Motion blur
+does not need to be enabled for the corrected Windy City HDR brightness controls.
 
 OPTIONAL CAR HEADLIGHT SHADOWS (Python 3, game closed)
 Run once from this extracted package:

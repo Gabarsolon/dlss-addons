@@ -94,3 +94,12 @@ Conventional Commits (`feat:`, `fix:`, `docs:`), with the game named in the
 subject when the change is specific to one. Tags are `<game>-vX.Y.Z` (the first
 game, NFS, is plain `vX.Y.Z`). Release assets: the single `.addon64` and a zip with
 it, the install notes and the licence.
+
+- When the user requests publication to GitHub and Nexus Mods, prepare matching
+  versioned packages, publish both, and verify both services before calling the
+  release complete. Report direct links. Keep main DLSS and optional RenoDX
+  packages separate, and check Nexus categories/primary status after uploading.
+- For HDR brightness fixes, reproduce shader-changing graphics options such as
+  motion blur and anti-aliasing. Check Game Brightness separately from UI
+  Brightness in the relevant DLAA/SR paths; add-on loading and a working HUD
+  slider do not prove scene HDR works. State the actual tested modes and limits.

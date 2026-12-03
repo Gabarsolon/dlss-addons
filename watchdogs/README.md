@@ -4,8 +4,12 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Version: 1.2.0.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.1.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
+
+Version 1.2.1 adds the persistent DLSS model selector described below. The
+optional HDR update fixes inactive Game Brightness with Windy City II when
+motion blur is disabled. The user confirmed the corrected brightness controls.
 
 ## Requirements
 
@@ -14,6 +18,7 @@ RTX 5060 Laptop GPU, Ubisoft Connect version.
   `bin\Watch_Dogs.exe` (Direct3D 10/11/12).
 - `nvngx_dlss.dll` in the `bin` folder, from NVIDIA's
   [DLSS repository](https://github.com/NVIDIA/DLSS). Tested with 310.8.0.
+- The [Microsoft Visual C++ x64 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/).
 
 ## Install
 
@@ -37,6 +42,28 @@ source patch, build base and license are in [renodx-compat](renodx-compat).
 It retains D3D11-only callbacks to avoid interfering with OptiScaler's D3D12
 device. Neural Rendering with this new build has not been separately verified.
 
+If the original optional 1.2.0 HDR file fails to load with **error 126**, its
+Debug CRT dependencies are a known packaging error. A runtime-fix candidate
+removes those dependencies; see [renodx-compat](renodx-compat). Ordinary VC++
+Redistributable installation does not supply the developer-only Debug DLLs.
+The 1.2.1 optional package retains that runtime correction and adds the
+user-confirmed motion-blur-off scene shader fix.
+
+### DLSS startup diagnostics
+
+"DLSS failed to start" covers NGX initialization, capability detection, D3D11
+state setup, shader/resource creation and DLSS feature creation. It does not
+identify one cause. Report the exact RTX model, driver version, DLSS DLL version,
+`bin/wddlss.log` and the relevant add-on entries from `bin/ReShade.log`.
+
+Version 1.2.1 stores NGX temporary data under
+`%LOCALAPPDATA%/DLSS-addons/WatchDogs/NGX`, keeping `bin` as the DLSS DLL search
+directory. NVIDIA requires write access for the data path; a protected game
+installation directory may not provide it. If the game-folder log cannot be
+opened, the add-on writes `wddlss.log` in that per-user directory instead.
+It also logs the D3D11 adapter, runtime-file presence, individual NGX startup
+results, driver capability requirements and D3D11.1 context-state setup.
+
 ## Controls
 
 ReShade overlay, Add-ons tab, **Watch Dogs DLSS**:
@@ -46,6 +73,7 @@ ReShade overlay, Add-ons tab, **Watch Dogs DLSS**:
 | DLSS | F8 | Off gives you the game's own picture, for comparison |
 | Jitter | F9 | Sign of the camera jitter. Leave on *Normal* |
 | Quality | | DLAA 100%, Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%. Applies at once and is remembered |
+| DLSS model | | Default, J, K, L, M or legacy E. Defaults to the runtime's choice. Remembered; changing it recreates DLSS with a fresh history without restarting. Runtime support and driver overrides determine the effective model |
 | Jitter strength | | Default 1.0. Lower it if something small still flickers |
 | Texture mip offset | | Texture sharpness when upscaling, default -0.5. Higher is blurrier |
 | Depth of field | | The game has no option for it. Off removes the blur of distant things |

@@ -1,5 +1,28 @@
 # Watch Dogs DLSS
 
+## 1.2.1 — 2026-12-03
+
+- Add a persistent DLSS model dropdown: Default, J, K, L, M and legacy E.
+  Changing the request recreates DLSS with a fresh history without restarting.
+  Default remains the initial choice; runtime/driver overrides still apply.
+- Fix the separate Windy City II RenoDX profile when motion blur is disabled.
+  The previously uncovered four-input tonemap now receives HDR processing and
+  Game Brightness scaling, with its scene alpha preserved. Existing shader
+  payloads remain unchanged. The portable build avoids Debug CRT dependencies.
+- Store NGX writable data under Local AppData while keeping the game folder as
+  the DLSS runtime search path. Add stage-specific startup diagnostics and a
+  per-user log fallback for protected installations. This is not a claim that
+  every community DLSS startup failure is fixed.
+
+Validation: the user reproduced inactive Game Brightness with motion blur off,
+then confirmed the installed HDR correction works. The development core with
+model selection hot-loaded and evaluated DLAA/SR successfully. The actual built
+HDR shader passed a synthetic original-shader baseline (maximum RGB error
+7.16e-7), alpha preservation, finite HDR and independent brightness checks.
+The single-file DLSS build and both packages pass build/dependency checks;
+its exact standalone binary has not had a separate gameplay session. Existing
+known limits and broader model/runtime compatibility limits remain.
+
 ## 1.2.0 — 2026-11-30
 
 - Add Windy City II 1.3.0 shader support in DLAA and all SR presets.

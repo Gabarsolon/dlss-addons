@@ -14,7 +14,7 @@ index 04f6095..e07bd44 100644
  #include "../../mods/shader.hpp"
  #include "../../mods/swapchain.hpp"
  #include "../../utils/settings.hpp"
-@@ -122,6 +126,30 @@ renodx::mods::shader::CustomShaders custom_shaders = {
+@@ -122,6 +126,31 @@ renodx::mods::shader::CustomShaders custom_shaders = {
    CustomShaderEntry(0xFCF8A953),  // UI
    
    CustomShaderEntry(0x471BAF60),  // Final (swapchain)
@@ -35,6 +35,7 @@ index 04f6095..e07bd44 100644
 +  CustomShaderEntry(0xD0878FFD),  // Windy City II UI dfdd31e9
 +  CustomShaderEntry(0x09A0011E),  // Windy City II UI 1e197f08
 +  UpgradeRTVReplaceShader(0x9CA5A76C),  // Windy City II: PQ LUT tonemap
++  UpgradeRTVReplaceShader(0xB051F36B),  // Windy City II: PQ LUT tonemap, motion blur off
 +  UpgradeRTVShader(0x0E49A411),        // Windy City II: motion blur
 +  UpgradeRTVShader(0xFD0F3B06),        // Windy City II: motion blur composite
 +  UpgradeRTVShader(0x913B3E23),        // Windy City II: SMAA blend
@@ -826,4 +827,42 @@ new file mode 100644
 +float4 main(float4 position : SV_Position, float2 uv : uv_tiled) : SV_Target {
 +  float4 color = Frame.Sample(FrameSampler, uv);
 +  return float4(FinalizeOutput(color.rgb), color.a);
++}
+
+diff --git a/src/games/watchdogs/0xB051F36B.ps_5_0.hlsl b/src/games/watchdogs/0xB051F36B.ps_5_0.hlsl
+new file mode 100644
+--- /dev/null
++++ b/src/games/watchdogs/0xB051F36B.ps_5_0.hlsl
+@@ -0,0 +1,32 @@
++#include "./windy.hlsl"
++
++cbuffer PostFxBloom : register(b0) {
++  float4 BloomConstants[18];
++}
++Texture2D<float4> Bloom : register(t0);
++Texture2D<float4> Scene : register(t1);
++Texture3D<float4> ColorLut : register(t2);
++Texture2D<float4> Exposure : register(t3);
++SamplerState BloomSampler : register(s0);
++SamplerState SceneSampler : register(s1);
++SamplerState LutSampler : register(s2);
++SamplerState ExposureSampler : register(s3);
++
++// Disabling motion blur removes the mask input and shifts scene/LUT/exposure
++// bindings. Its alpha comes directly from the scene, rather than a mask input.
++float4 main(float4 position : SV_Position, float2 uv : uv, float2 bloom_uv : uvBloom) : SV_Target {
++  float4 source = Scene.Sample(SceneSampler, uv);
++  float3 scene = source.rgb;
++  float exposure = Exposure.Sample(ExposureSampler, 0.5f).r;
++  float3 bloom = Bloom.Sample(BloomSampler, bloom_uv).rgb;
++  float weight = saturate(BloomConstants[17].z) * injectedData.fxBloom;
++  float3 color = max(0.f, lerp(scene * lerp(1.f, exposure, injectedData.fxAutoExposure), bloom, weight));
++  color = applyVignette(color, uv, injectedData.fxVignette * injectedData.is_not_camera);
++  color = WindyToneMap(color, ColorLut, LutSampler);
++  color = applyFilmGrain(color, uv, injectedData.fxFilmGrain * injectedData.is_not_camera);
++  if (injectedData.toneMapType == 0.f) {
++    float noise = frac(52.98291778564453f * frac(dot(position.xy, float2(0.0671105608344078f, 0.005837149918079376f))));
++    color = renodx::color::srgb::Decode(saturate(renodx::color::srgb::EncodeSafe(color) + noise / 255.f - 0.5f / 255.f));
++  }
++  return float4(PostToneMapScale(color), max(0.f, source.a));
 +}

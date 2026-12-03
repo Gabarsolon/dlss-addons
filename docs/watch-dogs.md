@@ -234,6 +234,78 @@ v1.0.0 has the bug).
   on (needed with one fork, which crashed when hooking the DXGI factory).
 - Installing NR needs `nvngx_dlssnr.dll`; settings `Dx11Upscaler=dlss_12`.
 
+## December 1 community startup reports
+
+The optional `RenoDX-WindyCityII-1.2.0.zip` shipped a binary importing
+`MSVCP140D.dll`, `VCRUNTIME140D.dll`, `VCRUNTIME140_1D.dll` and `ucrtbased.dll`.
+These are developer Debug CRT dependencies. Their absence can cause Windows
+loader error 126 despite the add-on file itself being present. This is an
+identified packaging defect; the ordinary VC++ Redistributable is not a fix
+for that binary's Debug CRT imports.
+
+A separate Debug-configuration build with the static retail CRT removes all
+CRT DLL imports while retaining the tested source/shader configuration. Its
+58 compiled shader payloads are byte-identical to the original build. Imports
+are now only KERNEL32, USER32, SHELL32, dxgi and d3d11. A standalone loader test
+reached the expected no-ReShade-host initialization rejection (1114), rather
+than a dependency-resolution error. This is not an in-game HDR test. The local
+runtime-fix ZIP and checksums are under `watchdogs/build/release/1.2.0-runtime-fix`.
+`tools/check-release-imports.py` rejects Debug CRT and ASan runtime dependencies;
+the actual old ZIP fails the check and the rebuilt ZIP passes.
+
+The two "DLSS failed to start" reports contain no logs or GPU/driver details,
+so their individual causes remain unknown. Code review found that NGX's
+write-required application-data path was the game bin directory. The startup
+candidate moves only that path to Local AppData, retaining bin for feature DLL
+search. It adds hardware, driver capability and stage-specific startup logging.
+The directory helper was checked with Unicode paths, fallback logging, a missing
+environment variable and invalid parents. Single-file and development-core
+builds pass. No affected user's startup failure or full game session has yet
+been reproduced with this candidate. Request their logs before assigning a cause.
+
+A user's positive report with a DLSS 5 tool establishes their tested combination,
+not blanket compatibility with all DLSS 5/OptiScaler/RenoDX builds.
+
+At the user's request, both candidates were uploaded to Nexus mod 630 on
+December 1. The corrected optional HDR file is file 1968, version
+`1.2.0-runtime-fix`; the defective file 1962 was archived by the replacement
+upload. The startup candidate is optional file 1969, version
+`1.2.0-startup-candidate`, explicitly named TEST BUILD. The existing main 1.2.0
+file and page version remain unchanged. Authenticated readback confirmed both
+new file categories and archive sizes. These uploads do not add gameplay proof.
+
+December 2 follow-up: the user tested the installed runtime-fix RenoDX and
+confirmed that both Game Brightness and UI Brightness work. The installed binary
+matches the runtime-fix ZIP byte for byte (SHA256
+`8beb0e137719d0137e14403f24a586b92890584dbbce683c35163e247a0189ed`).
+Claude's November 29 HDR edits were checked against the released 1.2.0 DLSS
+source: both linear-light copy shaders and late HDR feature recreation remain
+present. The optional HDR ZIP's source patch also contains the D3D11 event guard
+that replaces Claude's older binary patch. That fix sequence contains no extra
+configuration-file edit to reproduce. No omitted companion file was identified;
+the community report that only UI controls work remains unreproduced. Request
+the affected user's exact controls, renderer/mod combination and ReShade log.
+
+## December 3: motion-blur-off HDR and model selection
+
+Disabling motion blur reproduced the
+community Game Brightness failure. The user-triggered F10 trace contains Windy
+City's four-input tonemap (`B051F36B` CRC32); only the five-input masked variant
+was covered previously. A separate HDR replacement now maps its scene/LUT/
+exposure slots and preserves scene alpha. It reuses the established tonemap and
+float-target upgrade. Existing shader payloads are unchanged. The actual built
+shader passes a synthetic original-shader baseline, alpha/HDR and independent
+brightness checks. The user then confirmed the installed correction works with
+motion blur off. Private evidence:
+`acs-audit/issue7-reporter-log/motion-blur-off-capture`.
+
+The development DLSS core also adds a remembered model dropdown (Default, J, K,
+L, M, legacy E). It sets all five supported quality-mode hints, including explicit
+zero hints when returning to Default, and recreates the feature with a history
+reset when the requested model changes. Invalid saved values become Default.
+The loader ABI and hotkey placement are unchanged. Both builds pass and the core
+hot-reloaded successfully with Default; manual alternate-model testing is pending.
+
 ## Not fixed
 
 - Text on slowly turning tyres is blurry (probably no vectors for wheels; not

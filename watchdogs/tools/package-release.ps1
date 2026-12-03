@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.2.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '1.2.1',
     [string]$RenoDxBinary
 )
 $ErrorActionPreference = 'Stop'
@@ -59,6 +59,8 @@ if ($RenoDxBinary) {
     Write-Package $compatZip $compat
     $artifacts += $compatZip
 }
+& python (Join-Path $PSScriptRoot 'check-release-imports.py') @artifacts
+if ($LASTEXITCODE -ne 0) { throw 'Release dependency check failed.' }
 $checksums = foreach ($file in $artifacts) {
     '{0} *{1}' -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $file -Leaf)
 }

@@ -101,6 +101,7 @@ std::mutex g_shader_mutex; // never held across a D3D call
 std::unordered_map<uint64_t, uint32_t> g_shaders;
 
 std::wstring g_dir;
+std::wstring g_ngx_data_dir;
 FILE *g_log = nullptr;
 #ifdef WDDLSS_DEV
 FILE *g_trace = nullptr;
@@ -159,6 +160,9 @@ bool g_failed = false;
 
 bool g_enabled = true;
 bool g_hotkeys_enabled = true;
+unsigned g_model = 0, g_created_model = ~0u;
+constexpr unsigned kModels[] = { 0, 10, 11, 12, 13, 5 };
+const char *const kModelNames[] = { "Default", "J (transformer)", "K (transformer)", "L", "M", "E (legacy)" };
 int g_jitter_mode = 0;
 float g_sharpness = 0.0f;
 float g_jitter_strength = 1.0f;
@@ -612,10 +616,52 @@ bool create_mask_buffers()
 	return SUCCEEDED(g_device->CreateBuffer(&desc, nullptr, &g_mask_scale));
 }
 
+bool prepare_ngx_data_directory()
+{
+	if (!g_ngx_data_dir.empty()) return true;
+	const DWORD needed = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+	if (needed == 0) { log_line("NGX data path: LOCALAPPDATA unavailable (Win32 %lu)", GetLastError()); return false; }
+	std::wstring path(needed, L'\0');
+	const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", path.data(), needed);
+	if (length == 0 || length >= needed) return false;
+	path.resize(length);
+	for (const wchar_t *part : { L"DLSS-addons", L"WatchDogs", L"NGX" })
+	{
+		path += L"\\"; path += part;
+		if (!CreateDirectoryW(path.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+		{
+			log_line("NGX data path: cannot create directory (Win32 %lu)", GetLastError());
+			return false;
+		}
+		const DWORD attributes = GetFileAttributesW(path.c_str());
+		if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) return false;
+	}
+	g_ngx_data_dir = path;
+	if (g_log == nullptr) g_log = _wfopen((path + L"\\wddlss.log").c_str(), L"a");
+	log_line("NGX data path: %ls", path.c_str());
+	return true;
+}
+
 bool init()
 {
 	if (g_params != nullptr)
 		return true;
+	if (!prepare_ngx_data_directory()) return false;
+	const bool runtime_present = GetFileAttributesW((g_dir + L"\\nvngx_dlss.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+	log_line("DLSS runtime in game bin: %s", runtime_present ? "present" : "MISSING nvngx_dlss.dll");
+	IDXGIDevice *dxgi_device = nullptr;
+	if (SUCCEEDED(g_device->QueryInterface(&dxgi_device)))
+	{
+		IDXGIAdapter *adapter = nullptr;
+		if (SUCCEEDED(dxgi_device->GetAdapter(&adapter)))
+		{
+			DXGI_ADAPTER_DESC desc = {};
+			if (SUCCEEDED(adapter->GetDesc(&desc)))
+				log_line("D3D11 adapter: %ls vendor=0x%04x device=0x%04x feature_level=0x%x", desc.Description, desc.VendorId, desc.DeviceId, g_device->GetFeatureLevel());
+			adapter->Release();
+		}
+		dxgi_device->Release();
+	}
 
 	const wchar_t *paths[] = { g_dir.c_str() };
 	NVSDK_NGX_FeatureCommonInfo info = {};
@@ -624,13 +670,25 @@ bool init()
 
 	NVSDK_NGX_Result result = NVSDK_NGX_D3D11_Init_with_ProjectID(
 		"3f8a6c21-5d4e-4b97-a0c3-91e7b2d4f658", NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0",
-		g_dir.c_str(), g_device, &info);
+		g_ngx_data_dir.c_str(), g_device, &info);
+	log_line("NGX initialize result=0x%08x", result);
 	if (NVSDK_NGX_SUCCEED(result))
+	{
 		result = NVSDK_NGX_D3D11_GetCapabilityParameters(&g_params);
+		log_line("NGX capabilities result=0x%08x", result);
+	}
 
 	int available = 0;
 	if (g_params != nullptr)
+	{
 		g_params->Get(NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+		int needs_driver = 0;
+		unsigned driver_major = 0, driver_minor = 0;
+		g_params->Get(NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
+		g_params->Get(NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMajor, &driver_major);
+		g_params->Get(NVSDK_NGX_Parameter_SuperSampling_MinDriverVersionMinor, &driver_minor);
+		log_line("DLSS driver capability: needs_update=%d minimum=%u.%u", needs_driver, driver_major, driver_minor);
+	}
 	log_line("NGX init result=0x%08x dlss_available=%d", result, available);
 
 	ID3D11Device1 *device1 = nullptr;
@@ -640,6 +698,7 @@ bool init()
 		device1->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr, &g_clean_state);
 		device1->Release();
 	}
+	log_line("D3D11.1 context state: %s", g_clean_state ? "ready" : "FAILED");
 
 	D3D11_SAMPLER_DESC linear = {};
 	linear.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -718,6 +777,12 @@ bool create_feature(ID3D11DeviceContext *context, UINT width, UINT height, UINT 
 	if (dlaa || g_hdr_frames)
 		create.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
 
+	for (const char *hint : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA,
+		NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
+		NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance })
+		g_params->Set(hint, g_model);
+	g_created_model = g_model;
+	log_line("DLSS model %u", g_model);
 	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_params, &create);
 	log_line("DLSS create %ux%u -> %ux%u result=0x%08x", width, height, out_width, out_height, result);
 	g_width = width;
@@ -743,7 +808,8 @@ bool prepare(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &desc, UIN
 	// RenoDX's output shader can appear after the first frames: the formats and
 	// DLSS mode chosen without it would never match the game's 16 bit frame.
 	if (g_feature != nullptr && desc.Width == g_width && desc.Height == g_height &&
-		out_width == g_out_width && out_height == g_out_height && g_hdr_frames == (g_hdr_final != nullptr))
+		out_width == g_out_width && out_height == g_out_height && g_hdr_frames == (g_hdr_final != nullptr) &&
+		g_created_model == g_model)
 		return true;
 	if (!create_feature(context, desc.Width, desc.Height, out_width, out_height))
 		return false;
@@ -2132,6 +2198,7 @@ void save_settings()
 {
 	reshade::set_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
 	reshade::set_config_value(nullptr, "WDDLSS", "HotkeysEnabled", g_hotkeys_enabled);
+	reshade::set_config_value(nullptr, "WDDLSS", "Model", g_model);
 	reshade::set_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
 	reshade::set_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
 	reshade::set_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
@@ -2303,6 +2370,20 @@ void draw_settings(effect_runtime *)
 	}
 	else
 		ImGui::TextUnformatted("Render scale setting not found in this game version.");
+	int model = 0;
+	for (int i = 0; i < static_cast<int>(std::size(kModels)); ++i)
+		if (kModels[i] == g_model) model = i;
+	if (ImGui::Combo("DLSS model", &model, kModelNames, static_cast<int>(std::size(kModels))))
+	{
+		g_model = kModels[model];
+		g_reset = true;
+		// A failed feature request may be retried with another model. The last
+		// initialization shader only exists after all startup resources succeeded.
+		if (g_params && g_clean_state && g_sharpen_shader) g_failed = false;
+		save_settings();
+	}
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Default uses the DLSS runtime's choice. Support depends on the installed runtime and driver overrides. Changes recreate DLSS without restarting the game.");
 	if (ImGui::SliderFloat("Jitter strength", &g_jitter_strength, 0.0f, 1.0f, "%.2f"))
 		save_settings();
 	// 1.0 and above cancels the bias in every upscaling preset.
@@ -2435,6 +2516,10 @@ void load_settings()
 {
 	reshade::get_config_value(nullptr, "WDDLSS", "Enabled", g_enabled);
 	reshade::get_config_value(nullptr, "WDDLSS", "HotkeysEnabled", g_hotkeys_enabled);
+	reshade::get_config_value(nullptr, "WDDLSS", "Model", g_model);
+	bool supported_model = false;
+	for (unsigned model : kModels) supported_model |= model == g_model;
+	if (!supported_model) g_model = 0;
 	reshade::get_config_value(nullptr, "WDDLSS", "JitterMode", g_jitter_mode);
 	reshade::get_config_value(nullptr, "WDDLSS", "Sharpness", g_sharpness);
 	reshade::get_config_value(nullptr, "WDDLSS", "DepthFix", g_fix_depth);
