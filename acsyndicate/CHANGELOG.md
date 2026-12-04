@@ -1,5 +1,12 @@
 # Changelog
 
+1.1.4
+- Fixes a reproduced black-world/HUD-only output after switching Performance to DLAA.
+- Waits nonblockingly for earlier GPU evaluations before releasing a DLSS feature.
+- Requests release of cached NGX feature memory during feature disposal.
+- Verified two Performance-to-DLAA cycles and twelve nonblack captured output frames in SDR.
+- Keeps the existing exposure and RenoDX/Smooth Motion limitations documented.
+
 1.1.3
 - Recognizes the updated Ubisoft Connect executable (PE timestamp 0x6932e389, image size 0xA422000).
 - Adds checked, read-only calibration for unfamiliar renderer settings layouts.

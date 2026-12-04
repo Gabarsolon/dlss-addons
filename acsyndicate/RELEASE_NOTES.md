@@ -1,20 +1,19 @@
-# AC Syndicate DLSS v1.1.3 — updated builds and Smooth Motion stability
+# AC Syndicate DLSS v1.1.4 — black DLAA output after SR switching
 
-This release recognizes the updated Ubisoft Connect executable and fixes scene/camera frame counting with NVIDIA Smooth Motion. Generated presentations no longer repeatedly reset DLSS history, and camera uploads use the scene frame published by immediate-context draws rather than a stale thread-local counter.
+Fixes the reproduced black-world/HUD-only failure after switching from DLSS Performance to DLAA. The captured scene inputs were valid, while all twelve raw DLSS outputs were zero despite successful NGX results. Recreating the feature repeatedly did not recover it; a full NGX session reset did.
 
-The user confirmed working preset selection, correct image/HUD, working Smooth Motion frame-rate increase, and stable DLAA and DLSS Performance with Extra Jitter enabled on the updated Ubisoft build at 2560×1440. Other unfamiliar builds can calibrate through actual in-game resolution changes; ambiguous candidates remain disabled.
+Feature replacement now waits for previous GPU evaluations to complete using a nonblocking D3D11 event query. New features request the documented FreeMemOnReleaseFeature hint to avoid reusing retained feature memory. While retirement is pending, the game keeps its original rendering path instead of marking DLSS permanently failed. No retirement query or flush is added to stable gameplay.
 
-Also includes the previously tested character vectors in native DLAA, corrected RenoDX HDR pre-rendered-video conversion around VSR/video DLAA, and additional exposure-transition safeguards. Exposure problems are not universally fixed; if lighting remains incorrect after a quality/scene transition, switch quality and back once gameplay resumes.
+The user confirmed the world stayed visible through Performance/DLAA/Performance/DLAA. A final manual capture contains twelve nonblack native-DLAA outputs. Both builds pass; captured-input GPU replay with the disposal changes also passes. Tested at 2560×1440, SDR, updated Ubisoft Connect executable, Smooth Motion off and RenoDX unloaded. This is not a universal fix for every exposure or transition problem.
+
+Includes v1.1.3's updated-build detection, Smooth Motion/jitter stability, native DLAA character vectors and supported HDR-video conversion fixes.
 
 ## Install
 
-With the game closed, extract the ZIP beside ACS.exe and obtain nvngx_dlss.dll separately from NVIDIA. Select FXAA in the game. Development users must replace the loader with this single-file add-on and park/remove acsdlss_core.dll; never load duplicate add-ons. The ZIP includes the optional NVIDIA VSR runtime and its license/notices.
+With the game closed, extract the ZIP beside ACS.exe, obtain nvngx_dlss.dll separately, and select FXAA. Replace our acsdlss.addon64 only. Development users must park/remove acsdlss_core.dll and install the single-file add-on. Optional NVIDIA VSR runtime and its license/notices are included.
 
-## Limits
+## Remaining limits
 
-- Smooth Motion with the tested RenoDX AnvilNext 2 profile produces a black screen even with our add-on unloaded. Leave Smooth Motion off when using that HDR profile. This separate conflict is not fixed.
-- Smooth Motion testing above used SDR with RenoDX unloaded. Frame pacing and FPS overhead were not benchmarked.
-- Lecram Neural Rendering/Frame Generation compatibility, other GPUs and all preset/cinematic combinations are not certified by these tests.
-- Existing ghosting, vehicle-vector, fine shadow/water shimmer and shader-coverage limitations remain.
-
-Validation: development and single-file builds, shader compilation, camera-math checks and 50 resolution-lookup checks. The final standalone package receives a separate user launch check before publication.
+- Exposure/lighting errors can still occur on some transitions. Switching quality and back may help once gameplay resumes.
+- Smooth Motion with the tested RenoDX AnvilNext 2 profile still causes a separate black screen, including without our DLSS add-on. Leave Smooth Motion off with that HDR profile.
+- Other GPUs/HDR profiles, all cutscene transitions and third-party NR/Frame Generation remain unverified. Existing ghosting and fine shadow/water shimmer limits remain.

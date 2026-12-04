@@ -1,4 +1,7 @@
-[size=4][b]v1.1.3 — updated builds and Smooth Motion[/b][/size]
+[size=4][b]v1.1.4 — black DLAA output after SR switching[/b][/size]
+Fixes the reproduced black world with a visible HUD after switching Performance to DLAA. Feature disposal now waits for GPU completion and requests release of retained NGX feature memory. The user confirmed repeated Performance/DLAA switching and a final nonblack capture in SDR with Smooth Motion off and RenoDX unloaded. This does not claim to fix every exposure/transition issue.
+
+[size=4][b]v1.1.3 â€” updated builds and Smooth Motion[/b][/size]
 Recognizes the updated Ubisoft Connect executable and fixes repeated DLSS history resets and intermittent SR/Extra Jitter instability with Smooth Motion. The user confirmed stable DLAA and Performance with Extra Jitter and working frame-rate increase at 2560x1440, with RenoDX unloaded. Character motion vectors also work in native DLAA, and supported RenoDX HDR video conversion is corrected around VSR/video DLAA.
 
 [b]Smooth Motion + RenoDX:[/b] the tested RenoDX AnvilNext 2 profile produces a black screen even with our DLSS add-on unloaded. Keep Smooth Motion off with that HDR profile. This separate conflict is not fixed. Third-party NR/Frame Generation is not certified by these tests.
@@ -24,7 +27,7 @@ The release ZIP includes [b]nvngx_vsr.dll[/b] for optional video enhancement, un
 [size=4][b]Install[/b][/size]
 [list=1]
 [*]Close the game. Install ReShade for [b]ACS.exe[/b], selecting Direct3D 10/11/12 and full add-on support.
-[*]Extract [b]ACSyndicateDLSS-1.1.3.zip[/b] beside ACS.exe. Add [b]nvngx_dlss.dll[/b] in the same folder. Keep [b]nvngx_vsr.dll[/b] there for video enhancement.
+[*]Extract [b]ACSyndicateDLSS-1.1.4.zip[/b] beside ACS.exe. Add [b]nvngx_dlss.dll[/b] in the same folder. Keep [b]nvngx_vsr.dll[/b] there for video enhancement.
 [*]When replacing a development build, remove its old loader/core files first. Keep only one copy of this add-on.
 [*]Start the game and set anti-aliasing to [b]FXAA[/b]. The add-on hooks the temporal pass the game runs after FXAA.
 [*]Open ReShade (normally Home), select Add-ons, then [b]AC Syndicate DLSS[/b] and choose a quality mode.

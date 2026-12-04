@@ -5,7 +5,7 @@ native resolution, or DLSS upscaling with the HUD and menus drawn at screen
 resolution. It uses the game's own depth and camera matrices. No optical-flow
 estimates.
 
-**v1.1.3.** Tested on one PC: 2560x1440, RTX 5060 Laptop GPU,
+**v1.1.4.** Tested on one PC: 2560x1440, RTX 5060 Laptop GPU,
 Ubisoft Connect version. SDR and the RenoDX HDR gameplay path below were tested.
 
 **Updates since v1.1.1:** Character motion vectors also run during
@@ -30,7 +30,11 @@ The exposure recovery tracks 75 actual matching scene frames and at least
 recent selection of Performance. A bounded GPU guard can reset invalid exposure
 feedback against a valid luminance input after a resize. It keeps the existing
 intermediate-resolution workaround. GPU and transition tests pass; the full
-visual exposure issue and the separately reported black DLAA output remain open.
+visual exposure issue remains open. Version 1.1.4 addresses a reproduced black
+DLAA output after SR transitions: feature disposal now waits for GPU completion
+and requests release of NGX cached feature memory. The user confirmed two
+Performance-to-DLAA cycles and a nonblack final capture in SDR, Smooth Motion off.
+Broader transitions and HDR still need verification.
 
 ## RenoDX HDR compatibility
 
@@ -170,7 +174,7 @@ If it still fails, open an issue with `acsdlss.log`.
   a specular filter reduces very sharp water highlights. This is a partial
   improvement, with broader glossy highlights as the tradeoff.
 - The frame rate gain is smaller than the render scale suggests: DLSS evaluation
-  still costs GPU time. The November 30 optimization gained about 4–7% over the
+  still costs GPU time. The November 30 optimization gained about 4â€“7% over the
   original SR path in repeated controlled tests on the test PC, while preserving
   shadow correction and the default DLSS model. Results depend on the scene.
 - Occasionally, changing DLSS quality or transitioning from a pre-rendered video

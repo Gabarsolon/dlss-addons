@@ -71,6 +71,8 @@ NVSDK_NGX_Parameter *g_params = nullptr;
 NVSDK_NGX_Parameter *g_feature_params = nullptr;
 NVSDK_NGX_Handle *g_feature = nullptr;
 bool g_feature_needs_reset = false;
+ID3D11Query *g_feature_retire_query = nullptr;
+bool g_feature_retire_pending = false;
 
 ID3D11Texture2D *g_motion = nullptr, *g_output = nullptr;
 ID3D11ShaderResourceView *g_marks = nullptr;
@@ -484,11 +486,37 @@ bool init(ID3D11DeviceContext *context)
 
 bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UINT out_width, UINT out_height)
 {
-	if (g_feature != nullptr && color.Width == g_width && color.Height == g_height &&
+	if (!g_feature_retire_pending && g_feature != nullptr && color.Width == g_width && color.Height == g_height &&
 		color.Format == g_source_format &&
 		out_width == g_out_width && out_height == g_out_height && g_model == g_model_created &&
 		(g_remake_at == 0 || g_frame < g_remake_at))
 		return true;
+	// NGX requires all evaluations to complete before ReleaseFeature. A mode
+	// change queues one fence and falls back to the original draw while waiting;
+	// never block the render thread or reuse cached in-flight feature resources.
+	if (g_feature != nullptr)
+	{
+		if (g_feature_retire_query == nullptr)
+		{
+			const D3D11_QUERY_DESC query = { D3D11_QUERY_EVENT, 0 };
+			if (FAILED(g_device->CreateQuery(&query, &g_feature_retire_query))) return false;
+		}
+		if (!g_feature_retire_pending)
+		{
+			context->End(g_feature_retire_query);
+			context->Flush();
+			g_feature_retire_pending = true;
+			return false;
+		}
+		const HRESULT ready = context->GetData(g_feature_retire_query, nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+		if (ready == S_FALSE) return false;
+		g_feature_retire_pending = false;
+		if (FAILED(ready))
+		{
+			log_line("DLSS retirement fence failed: 0x%08x", ready);
+			return false;
+		}
+	}
 	const bool remake = g_feature != nullptr && color.Width == g_width && color.Height == g_height &&
 		out_width == g_out_width && out_height == g_out_height;
 	// soon, for a short black time, and once more in case that was still too early
@@ -573,6 +601,9 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 			 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
 			 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance })
 		g_feature_params->Set(name, g_model);
+	// Official NGX parameter spelling, also supported by newer runtimes when
+	// building with older headers. Avoid reusing a poisoned resize cache.
+	g_feature_params->Set("FreeMemOnReleaseFeature", 1);
 	g_model_created = g_model;
 	log_line("DLSS model %u", g_model);
 	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_feature_params, &params);
@@ -940,7 +971,7 @@ ID3D11Texture2D *upscale(
 	static_cast<ID3D11Texture2D *>(color)->GetDesc(&color_desc);
 	if (!create(context, color_desc, out_width, out_height))
 	{
-		g_failed = true;
+		if (!g_feature_retire_pending) g_failed = true;
 		return nullptr;
 	}
 #ifdef ACS_DEV
@@ -3982,6 +4013,8 @@ CORE_EXPORT void core_stop()
 	if (g_feature != nullptr)
 		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
 	g_feature = nullptr;
+	release(g_feature_retire_query);
+	g_feature_retire_pending = false;
 	if (g_feature_params != nullptr)
 		NVSDK_NGX_D3D11_DestroyParameters(g_feature_params);
 	g_feature_params = nullptr;

@@ -1345,3 +1345,34 @@ as a native context. It was rolled back and corrected to match ReShade handles
 without native COM queries. ReShade reports FinishCommandList arguments in the
 opposite ownership order to ExecuteCommandList; the corrected diagnostic accounts
 for that distinction. The diagnostic remains development-only.
+
+## December 4: black native DLAA after an SR transition
+
+After the 1.1.3 release, the user reproduced a black world with the HUD visible
+after Performance to DLAA, with Smooth Motion off and RenoDX unloaded. F8 restored
+the world. The manual capture contains twelve valid SDR input frames (RGB mean
+about 126–128/255) but twelve entirely zero raw DLSS outputs despite successful
+NGX calls. Depth and motion contain only finite values. Exposure is positive and
+the failure precedes sharpening/HUD composition.
+
+The captured inputs produce a valid image in an independent NGX device/session.
+Reloading the unchanged core, including full NGX session shutdown/init, restored
+the world live. Recreating only the feature had not done so. NVIDIA's DLSS guide
+documents cached feature memory after release and requires evaluations to finish
+before feature disposal. The development candidate sets the documented
+`FreeMemOnReleaseFeature` integer hint and retires the previous feature behind a
+nonblocking D3D11 event query. While the event is pending, creation returns a
+temporary fallback rather than setting permanent DLSS failure. Stable gameplay
+does not enqueue retirement queries or flushes.
+
+The candidate builds and passes twelve fresh-device replay configurations using
+the captured inputs, the memory hint and GPU completion before disposal. The live
+sequence Performance/DLAA/Performance/DLAA settled through the normal preset path.
+The user confirmed the world remained visible. A new manual final-DLAA capture has
+twelve nonblack raw outputs, with RGB mean about 120/255. This is a confirmed local
+improvement for that sequence, not proof every transition/exposure issue is fixed.
+This change is not included in published 1.1.3. Private evidence and replay sources
+are under `acs-audit/reporter-20261204/black-dlaa-after-release`.
+
+Primary lifecycle references: NVIDIA DLSS Programming Guide (31 March 2026),
+sections 3.14 and 5.5, and NVIDIA's public `nvsdk_ngx_defs.h` for the parameter name.

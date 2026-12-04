@@ -1,8 +1,8 @@
 Game: Assassin's Creed Syndicate (2015)
-Version: 1.1.3
+Version: 1.1.4
 Category suggestion: Visuals / Graphics
-Main file: ACSyndicateDLSS-1.1.3.zip
-File name: Assassin's Creed Syndicate DLSS 1.1.3
+Main file: ACSyndicateDLSS-1.1.4.zip
+File name: Assassin's Creed Syndicate DLSS 1.1.4
 File description:
 DLAA and DLSS SR ReShade add-on with experimental character/vehicle motion vectors and video enhancement. Extract beside ACS.exe, obtain nvngx_dlss.dll separately, and select FXAA. Includes NVIDIA's VSR runtime and license. Read the exposure warning in the description.
 
