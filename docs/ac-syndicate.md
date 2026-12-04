@@ -171,8 +171,14 @@ game rebuild its targets. Finding them took a scan of the game's memory for the
 pair `(width, height)` while changing the setting in the menu, then narrowing to
 the places that always held it.
 
-- Game build identification: PE timestamp and the vendor id; nothing is written
-  otherwise.
+- Published builds identify that settings location using the PE timestamp and
+  vendor ID. The unreleased calibration candidate retains that verified path,
+  then searches only writable non-executable image data for unfamiliar layouts.
+  GPU IDs and settings fields must validate, and one candidate must follow a
+  real observed FXAA-size change over repeated observations before preset writes
+  are enabled. Static matching dimensions alone are insufficient. Change the
+  game's resolution, wait two seconds in gameplay, then change back to calibrate.
+  Ambiguous layouts remain disabled; the reporter's Steam build is unverified.
 - **Dark picture** (ambient light missing, as if the sun were off): straight from
   one resolution to another sometimes did it. Going through 1280x720 first never
   did. The second step waits for at least 75 frames and 2.5 s at that size;

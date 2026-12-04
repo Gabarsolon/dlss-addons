@@ -1070,3 +1070,278 @@ confirmed that HDR SR, the HUD and faces/buildings still look correct. The cold
 standalone log also shows successful float HDR DLSS creation/evaluation and the
 normal reconstruction at the selected render sizes. This verifies the final
 standalone in the reported scope; performance overhead remains unmeasured.
+
+### December 2 post-release HDR video bypass and DLAA character vectors
+
+The user subsequently reported black/corrupted rendering after changing Ultra
+Performance to DLAA, and VSR no longer enhancing playback. The supplied image
+shows multicolored surface corruption with an intact HUD, beyond a simple
+exposure change. The release log contains successful HDR NGX creates/evaluations
+and adaptation resets, but this does not establish a correct rendered picture.
+The corruption cause and resolution-switch recovery remain unresolved.
+
+VSR has a separate confirmed bypass: `video VSR: bypass target format=10 view=5
+mip=0`. RenoDX upgrades the Bink destination to float16, rejected by the old
+8-bit-only target guard. The original recognized Bink shader still performs SDR
+YUV conversion. The development candidate accepts the float destination, replays
+that conversion into a float32 intermediate, then packs into a private UNORM8
+SRV/UAV texture for the SDK. It preserves alpha, the selected output array slice,
+and the float destination; it does not feed HDR scene values to the SDR VSR SDK.
+SRV/UAV-only SDK textures avoid the profile's render-target upgrades, and their
+actual formats are checked after creation.
+
+An actual NGX GPU fixture passes SDR and float16 destinations with VSR on/off,
+native video DLAA, unavailable-VSR fallback, partial-viewport/missing-plane
+rejection, all 15 retained viewports, selected array slice and half-alpha fades.
+HDR composition retains a red value of 1.521484 rather than clipping at 1. All
+15 HLSL programs compile; development and single-file builds pass. Real HDR
+playback verification is still pending. Proofs remain private under
+`acs-audit/vsr-hdr-dlaa-20261202`.
+
+At the user's request, the character capture and vector merge now allow native
+DLAA gameplay. The existing character checkbox remains the control; vehicle
+vectors retain their SR-only checks and cinematics retain their previous path.
+Native visual results and performance overhead are unverified. These changes
+have not been published. The user chose to handle the Nexus file-category and
+primary-download changes themselves; no Nexus changes were made in this task.
+
+Later live follow-up: the user confirmed character vectors look correct in
+native DLAA. Runtime logs show recognized character histories and candidate
+pairs at 2560x1440. The HDR video bridge is reached in the actual game, including
+1600x900 video at a 2560x1440 target. Video contrast is now reported excessive;
+this visual complaint remains unresolved.
+
+### December 2 black native DLAA capture
+
+The user manually captured the failed native state. All 12 captured HDR color
+inputs are finite and contain a normal nonzero scene (first-frame RGB mean
+approximately 0.838, maximum 5.879). Every corresponding raw NGX output is zero
+in every RGB channel. Captured depth and merged motion are finite. The game
+exposure is positive, and NGX evaluations report success. This is a raw DLAA
+output failure; a lighting/adaptation-only explanation is insufficient.
+
+Replaying the exact captured HDR color, depth, motion and decoded moving-mask
+inputs in a separate NGX process produces valid nonblack output. Controlled
+variants include auto/manual exposure, tiny negative color values retained or
+clamped, first-frame reset on/off and reused capability parameters. None
+reproduces black. Thus parameter reuse is not established as the cause.
+
+A hot-swapped candidate allocates fresh gameplay feature parameters for each
+feature recreation, retains the capability parameters separately, and explicitly
+resets the feature's first successful evaluation. It builds cleanly, but its
+effect on repeated in-game SR-to-DLAA switches is unverified. It is not a
+confirmed fix and has not been published. The user was asked to test Default
+model and native DLAA; their previous capture was Default, while later live
+settings show K. Preserve the user's model choice outside that requested check.
+
+The manually saved video capture contains 8-bit conversion and DLAA images.
+Their RGB mean absolute differences are below 0.4/255 per channel, and both
+already have strong highlight clipping. Video DLAA is not responsible for the
+large reported contrast change. The development F11 path now also saves the
+float conversion before the SDR pack on an HDR target, to distinguish original
+video content from clipping at that bridge on the next manual capture. No
+automatic screenshot or frame capture was initiated. Private evidence and GPU
+replay source/results: `acs-audit/black-dlaa-20261202-2314`.
+
+### December 2 issue #1 follow-up: feedback guard and incomplete half-size warm-up
+
+Read GitHub issue #1 and retained its acceptance limits. The issue is still open:
+the actual cause of every finite dark/bright scene is not established, and no
+replacement for the settled intermediate resolution has been demonstrated.
+
+The previous recovery could pulse once before bad history appeared. The new
+candidate checks the known 36-byte feedback on the GPU for five seconds after a
+committed resize/reset. A private constant-buffer copy clears the game's reset
+flag for an explicit reset or invalid exposure/velocity/target, only if the
+weighted luminance input and EV bounds are valid. Healthy feedback and valid
+large night-time exposure are preserved outside the existing explicit reset.
+The engine still computes and stores its own exposure; the add-on does not
+overwrite the feedback or invent a brightness target. Outside the bounded window
+there is no guard dispatch. Added transition-time GPU overhead is unmeasured.
+
+Thirty-two WARP GPU cases test both supported constant-buffer sizes, nonfinite,
+zero and negative state, large and small valid exposure, invalid meter weights
+and nonfinite luminance. Unrelated constants and the source buffer match byte
+for byte. The actual captured adaptation shader recovers poisoned state through
+its own branch, yielding exposure and target 0.2 with zero velocity. This proves
+the targeted repair, not that invalid history caused every reported failure.
+
+Source inspection also found a concrete warm-up gap: `switch_to` previously
+jumped immediately from an existing half-size mode to another size. The UI can
+accept another choice before the lighting has rendered at half size for the
+required 2.5 seconds. The candidate tracks fresh matching FXAA observations for
+every committed size, counts distinct scene frames, and completes an immature
+half-size warm-up before the next write. Already-mature half targets retain the
+fast path. Missing, stale, future or wrong-size observations cannot advance it;
+a rendering interruption restarts the warm-up. Existing playback recovery,
+Present-only commits and the bounded timeout remain in place.
+
+Fifty-one checks using the current source helpers and actual `switch_to` body
+cover rapid half-size exits to every other preset, cold core reload, interrupted
+rendering, duplicate observations and 1080p/1440p/4K dimensions. Live log checks
+on the user's 1440p game, with their model K retained, show a cold half-size mode
+queueing Balanced at ms 48048921 and committing it at ms 48051421: exactly 2500 ms
+later, without redundantly writing half size. Performance was then restored.
+No game screenshots, automatic frame captures or FPS measurements were taken.
+
+Earlier live Performance/Balanced/Performance checks exercised the checked
+feedback SRV and the real 1024x512 float16 luminance texture with 11 mips. The
+post-reset history had exposure equal to target and zero velocity, followed by
+normal finite adaptation. These are execution/state checks, not a visual
+confirmation of the reported failure being fixed. Video/live transitions and
+the separate black DLAA output still require visual regression checks. Both
+build modes and all 15 shaders compile. Private GPU/source fixtures and logs:
+`acs-audit/exposure-issue1-20261202`. Nothing was published or posted to GitHub.
+
+### December 3: prerecorded HDR video contrast corrected
+
+The user's new manual F11 capture establishes the color-ordering bug. The float
+video conversion reaches 3.095298, with about 2.33% of RGB channels above 1 and
+some negative values. Its following UNORM8 SDK input clamps everything to 0..1.
+The installed RenoDX binary contains a Bink replacement that performs the HDR
+conversion itself. The earlier assumption that replaying the active video shader
+still yielded SDR was wrong; target-format acceptance alone was insufficient.
+
+The corrected HDR video path decodes the original Y/Cr/Cb/alpha planes using their
+checked 64-byte Bink conversion constants and original geometry/UV crop. SDR
+VSR and separate native video DLAA run before HDR conversion. A compute pass
+re-encodes enhanced RGB through the inverse of that same matrix into four private
+full-size float planes, retaining chroma detail and the original alpha/fade.
+The retained game/RenoDX pixel shader then draws those planes at full-frame UVs
+with its original shader constants and samplers, applying its color conversion
+once. All changed geometry/input/resource state is restored. The previous SDR
+target path remains unchanged; missing/unsupported video constants bypass the
+new path. No RenoDX binary, brightness setting or DLSS model was modified.
+
+Four SDR/HDR VSR-on/off GPU scenarios and eight scenarios using the actual
+installed RenoDX Bink shader pass. Checks include a non-diagonal color matrix,
+fades 0/0.35/1, bright video whites, missing planes/constants, partial viewports,
+the selected array layer, all 15 retained viewport entries and unavailable-VSR
+fallback to native video DLAA. The real HDR-white reference remains around 2.49
+rather than clipping at 1. All 17 embedded HLSL programs compile; the development
+core builds and was hot-loaded. These fixture runs do not establish game FPS.
+
+The user replayed the prerecorded scene with VSR and RenoDX HDR enabled and
+confirmed that it looks correct. Their manual capture shows 1600x900 SDR input,
+2560x1440 VSR/native video DLAA, and a final float16 HDR image reaching 2.898438.
+Every captured stage is finite; SDK inputs stay within SDR range. The original
+HDR output's signed colors remain intact. This confirms the reported contrast
+fix for that profile/video. Broader playback coverage and overhead remain
+unmeasured. Exposure recovery and the separately reported black native-DLAA
+output are not established as fixed by this video change. Source, private shader
+fixtures, before/after captures and reports: `acs-audit/video-color-20261202`.
+The development fix is installed; no release was published in this task.
+
+## December 3: unfamiliar-build resolution lookup candidate
+
+The Steam reporter's shared log shows successful native 3440x1440 DLSS/HDR
+evaluations; it does not establish working SR preset control. The supplied
+ReShade log loads the two add-ons and creates a float HDR swapchain without
+ERROR entries. It does not expose the executable metadata needed to distinguish
+the original lookup's timestamp/RVA/validation failures.
+
+A read-only local examination found two plausible GPU/settings blocks in the
+known executable's writable data: the active rendering dimensions and a second
+display-size copy. A simple width/height or GPU-ID search would be ambiguous at
+native resolution. Selecting the first address or removing the timestamp guard
+is therefore not a sufficient replacement.
+
+The candidate retains the verified fast path. For unfamiliar layouts it scans
+only writable, non-executable main-image sections, validates the actual GPU
+vendor/device and plausible adjacent graphics fields, and records at most 64
+candidates. A candidate must follow a real observed FXAA-size change, matching
+fresh rendering dimensions on repeated observations. More than one qualifying
+candidate, invalid memory/layouts or overflow leave preset writes disabled.
+Calibration never writes; accepted locations use the existing checked Present
+commit, including the settled intermediate size and exposure safeguards.
+No game code or copy protection is patched. Main-image data layout assumptions
+remain; this is broader lookup, not universal build support.
+
+Both builds pass. The actual lookup helper passes 45 synthetic-image checks,
+including duplicate moving/static settings, inaccessible/read-only pages,
+invalid headers and layouts, malformed section bounds, candidate overflow and
+standard/ultrawide/portrait sizes. The development core hot-loaded successfully
+and logged the original verified resolution location, followed by successful
+1280x720 to 2560x1440 HDR DLSS evaluations. The loader, RenoDX binary and saved
+ReShade settings were preserved. This live check covers the known fast path;
+the fallback is not confirmed on the reporter's executable.
+
+An existing-install replacement package is prepared at
+`Downloads/ACSyndicateDLSS-Steam-resolution-test.zip`. The reporter can change
+resolution in the game's graphics menu, wait two seconds in gameplay, change
+back, and send the complete new log instead of initially uploading ACS.exe.
+If multiple copies follow both sizes, calibration deliberately remains disabled;
+the log narrows the next investigation. At the user's subsequent request, the
+candidate was published as optional Nexus file 461, version `1.1.3-test1`.
+The main/primary download was preserved. Nexus automatically reclassified the
+previous optional 1.1.2 file as Old Files; it remains available as file 460.
+Authenticated readback verified those states and the unchanged page version.
+No discussion comment was posted. Steam compatibility remains unconfirmed.
+Private build/proof/installation records: `acs-audit/resolution-lookup-20261203`.
+
+## December 4: updated Ubisoft executable and SR preset recognition
+
+The user's updated executable is byte-identical to the Ubisoft reporter's:
+PE timestamp `0x6932e389`, image size `0xA422000`, SHA-256
+`6e25f759242252f93acdd79c7e8be10d5bedeee94ce429ff5274d942ca10c5a2`.
+Read-only calibration found dimensions at RVAs `0x716BF8C` and `0x716C88C`.
+Both followed the user's actual native-to-1080p menu changes, so the existing
+unique-candidate rule correctly refused to select either one.
+
+Private read-only renderer-reference inspection distinguishes the renderer
+settings at `0x716BF8C` from the graphics-settings copy. The current source adds
+an exact timestamp/image-size profile for that renderer location, preserving
+the old profile, GPU/settings validation, unknown-build ambiguity checks and
+Present-only resolution commits. No game code or protection was changed.
+Development observation logs report candidate dimensions and confirmation
+state without taking image captures; disassembly and inspection tools stay
+private under `acs-audit/reporter-20261204`.
+
+The profile loaded through the existing hot-swap core and logged successful
+recognition. The normal preset command settled Performance at 1280x720 to
+2560x1440. The user confirmed a correct image/HUD and that the warning was gone.
+The lookup helper passes 50 checks, including old/new profile selection and
+wrong-image-size, nearby-timestamp and truncated-image rejection. This does not
+verify every resolution, cinematic transition, third-party NR/FG or Smooth Motion.
+Publication remains pending; this is a local development fix.
+
+## December 4: Smooth Motion scene and camera clocks
+
+Smooth Motion with ReShade alone and with DLSS alone displayed correctly. RenoDX
+alone reproduced the startup black screen; its menu toggle was insufficient to
+isolate that conflict. The RenoDX binary remains parked during the DLSS tests.
+
+The initial DLAA capture reset history on all 12 frames because the presentation
+counter advanced twice per scene frame. Counting recognized game screen passes
+instead of generated presentations preserved temporal history. The user later
+confirmed that Smooth Motion's frame-rate increase works. This is a visual/user
+check, not a measured frame-pacing benchmark.
+
+SR with Extra Jitter still intermittently produced instability and black stripes.
+Manual timing captures caught one-frame-old camera metadata and history resets.
+Accepting a bounded retained buffer and narrowing the scene-draw markers were
+insufficient. A deferred-list probe showed the recorded/submitted camera metadata
+agreed; it did not establish the suspected command-list ownership race.
+
+The upload Present callback read thread-local `g_frame`, which could be one frame
+behind the frame published by immediate-context draws. Live diagnostics observed
+13587 versus 13588 and repeated equivalent mismatches. The callback now advances
+the upload clock from an atomic immediate-scene frame, so repeated/generated
+presentations cannot advance it twice or depend on a stale thread-local value.
+Before that change the probe logged 38 mismatch reports; afterward it logged only
+the initial hot-reload mismatch during the recorded observation. The user then
+confirmed stable Smooth Motion + DLSS Performance + Extra Jitter, after earlier
+confirming working DLAA and the frame-rate increase.
+
+This verifies the current development build on the updated Ubisoft executable,
+SDR and the tested settings. Broader presets/models, measured frame pacing,
+third-party NR/FG and RenoDX + Smooth Motion remain unverified or unresolved.
+The source build and scoped whitespace checks pass. No release was published.
+Private logs, comparison captures and the diagnostic crash dump stay outside git
+under `acs-audit/reporter-20261204/smooth-motion-isolation`.
+
+An initial diagnostic probe crashed after treating a finished-command-list handle
+as a native context. It was rolled back and corrected to match ReShade handles
+without native COM queries. ReShade reports FinishCommandList arguments in the
+opposite ownership order to ExecuteCommandList; the corrected diagnostic accounts
+for that distinction. The diagnostic remains development-only.

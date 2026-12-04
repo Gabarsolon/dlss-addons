@@ -5,8 +5,32 @@ native resolution, or DLSS upscaling with the HUD and menus drawn at screen
 resolution. It uses the game's own depth and camera matrices. No optical-flow
 estimates.
 
-**v1.1.1.** Tested on one PC: 2560x1440, RTX 5060 Laptop GPU,
+**v1.1.3.** Tested on one PC: 2560x1440, RTX 5060 Laptop GPU,
 Ubisoft Connect version. SDR and the RenoDX HDR gameplay path below were tested.
+
+**Updates since v1.1.1:** Character motion vectors also run during
+native DLAA gameplay when their checkbox is enabled. Vehicle vectors remain SR
+only, and live cinematics retain their existing camera-motion path. The VSR
+candidate decodes the original SDR video planes before VSR/native video DLAA,
+then runs the retained game/RenoDX color shader afterward. This avoids clipping
+already-converted HDR video into the SDK's UNORM8 input. GPU fixture checks pass
+for SDR/HDR targets with VSR on/off. The user confirmed character vectors in
+native DLAA and corrected HDR video contrast; the final playback capture retains
+HDR values above 1 while the SDK input stays SDR.
+These changes are included in v1.1.3.
+
+Version 1.1.3 also corrects the scene/camera frame counters for
+Smooth Motion. The user confirmed stable DLAA and Performance with Extra Jitter,
+and a working frame-rate increase, with RenoDX unloaded. RenoDX alone reproduced
+a black screen with Smooth Motion; that separate conflict remains unresolved.
+Frame pacing has not been benchmarked.
+
+The exposure recovery tracks 75 actual matching scene frames and at least
+2.5 seconds before leaving the half-resolution lighting warm-up, including a
+recent selection of Performance. A bounded GPU guard can reset invalid exposure
+feedback against a valid luminance input after a resize. It keeps the existing
+intermediate-resolution workaround. GPU and transition tests pass; the full
+visual exposure issue and the separately reported black DLAA output remain open.
 
 ## RenoDX HDR compatibility
 
@@ -86,10 +110,26 @@ Changing it takes a few seconds: the game is taken to 50% first and then to the
 target, because going straight there sometimes left the picture without ambient
 light. No game code or file is patched.
 
-The memory location belongs to one build of the game, the one whose `ACS.exe`
-has the PE timestamp `0x57b2e43b`. On another build the overlay says so and the
-list is not shown; the game's own resolution menu still works, and the add-on
-upscales whatever size the game renders at.
+The release recognizes the original executable with PE timestamp `0x57b2e43b`
+and the updated Ubisoft executable described below. On an unfamiliar layout the
+Quality list remains hidden until calibration succeeds.
+
+Version 1.1.3 also recognizes the updated Ubisoft executable
+with timestamp `0x6932e389` and image size `0xA422000`. The user confirmed
+Performance at 1280x720 to 2560x1440 with a correct image/HUD and no recognition
+warning. It retains the original
+build profile and the calibration fallback for other layouts.
+
+**Resolution calibration:** unfamiliar builds can calibrate the
+settings location without uploading the executable. In gameplay, change the
+resolution using the game's own graphics menu, wait at least two seconds in
+gameplay, then change back. The add-on searches only writable, non-executable
+image data and checks the active GPU and actual render-target dimensions. It
+requires one candidate to follow a real size change over repeated observations;
+duplicate or invalid candidates leave preset control disabled. `acsdlss.log`
+records the executable metadata, candidate count and calibration result. This
+still depends on the observed settings structure and has not been confirmed on
+the reporter's Steam executable. It does not imply a fix for HDR or exposure.
 
 Menus, the map and playback screens without a supported scene resolve switch
 automatically to **100% render size**, then return to your selected DLSS preset.

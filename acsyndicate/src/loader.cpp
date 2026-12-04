@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <memory>
 #include <vector>
+#include <atomic>
 #include "host.h"
 
 using namespace reshade::api;
@@ -21,6 +22,7 @@ using namespace reshade::api;
 namespace {
 
 Host g_host = {};
+std::atomic<bool> g_game_draw_since_present{ false };
 bool g_hotkeys_enabled = true;
 bool g_character_vectors_enabled = true;
 bool g_vehicle_vectors_enabled = false;
@@ -136,6 +138,12 @@ bool handle(command_list *cmd_list)
 			hash = it->second;
 		shader->Release();
 	}
+	// Count only known game screen passes. Smooth Motion may submit its own
+	// immediate-context draws between game frames; those are not scene activity.
+	if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE &&
+		(hash == 0x05551a09 || hash == 0x48f1ac4e || hash == 0xc3b53fc5 ||
+		 hash == 0x06a98a66 || hash == 0x3fc07d53 || hash == 0x6fc3dae7))
+		g_game_draw_since_present.store(true, std::memory_order_relaxed);
 	CORE_READ_LOCK;
 	return g_draw != nullptr && g_draw(context, hash, &g_host);
 }
@@ -253,7 +261,12 @@ void on_present(effect_runtime *runtime)
 		save_settings();
 	f8_down = f8;
 	f9_down = f9;
-	if (++g_host.frame % 30 == 1)
+	// Driver-generated presentations contain no new game draws. Advancing our
+	// scene clock for them invalidates DLSS and geometry histories every frame.
+	if (g_game_draw_since_present.exchange(false, std::memory_order_relaxed))
+		++g_host.frame;
+	static uint64_t present_poll = 0;
+	if (++present_poll % 30 == 1)
 		try_load();
 	CORE_READ_LOCK;
 	if (g_set_character_motion != nullptr) g_set_character_motion(g_character_vectors_enabled);

@@ -82,6 +82,20 @@ is known about the game and how the add-on works. Read both before changing it.
   vehicle vectors default off and character vectors default on. Keep their saved
   settings independent, and keep the VSR quality dropdown visible when disabled.
   Label the main F8 checkbox DLSS; the Quality list selects DLAA or SR.
+  The post-v1.1.1 path accepts a float16 Bink destination. RenoDX's retained
+  video shader already applies HDR conversion: the failed capture reached 3.095
+  before an incorrect UNORM8 pack clipped it to 1. Decode SDR from the checked
+  original planes and 64-byte Bink matrix first, preserving original geometry/UV
+  crop and fade. Run VSR/native video DLAA in SDR. Re-encode the enhanced RGB
+  through the inverse matrix into private full-size float planes, then run the
+  retained game/RenoDX pixel shader once with its original constants/samplers.
+  The final pass uses full-frame UVs because the crop is already applied.
+  Restore VS, PS, input layout/topology, original planes and all retained viewport
+  entries. Keep the SDR-only path unchanged. F11 saves SDR intermediates and the
+  selected final HDR array slice; capture remains user-triggered only. The user
+  confirmed corrected contrast with VSR/HDR on; the capture retains HDR values
+  up to 2.898 without nonfinite values. This verifies that tested profile/video,
+  not every third-party HDR profile or playback performance.
 - `src/camera_uploads.h`: runtime camera/projection and motion-blur compensation
   through supported ReShade map/unmap callbacks. `src/camera_math.h` contains the
   pure transforms; `tools/check_camera_math.py` checks the compiled helpers against
@@ -92,6 +106,15 @@ is known about the game and how the add-on works. Read both before changing it.
   `core_set_hotkeys` forwards the loader's saved hotkey preference to the core,
   including after a swap, without changing the Host layout. Install the updated
   loader and core together while the game is closed to add this preference.
+- `src/resolution_lookup.h`: read-only calibration of unfamiliar renderer-data
+  layouts. Preserve the verified timestamp/RVA path. Search only writable,
+  non-executable main-image sections, validate GPU vendor/device and settings
+  fields, and require a unique candidate to follow an observed FXAA size change
+  over repeated fresh observations. Static equal-size copies are ambiguous;
+  never select the first or lowest address. Fail closed on ambiguity/overflow.
+  The scan never writes. Existing checked Present commits remain the only writer.
+  `tools/check_resolution_lookup.cpp` exercises the real helper using synthetic
+  PE/data layouts, including protected pages, duplicates and ultrawide sizes.
 - `tools/`: `check_shaders.py` (compile every HLSL string; run it after any shader
   edit, the shaders are compiled at run time and `build.bat` does not), `arm.py`
   and `perf.py` (start a test once the game has focus), `compare_*.py` (read the
@@ -317,6 +340,18 @@ The user confirmed this fixes the reported Balanced/video/live exposure failure
 at 1440p. Twenty-eight transition checks include all SR modes at 1080p and 4K;
 those output sizes have no separate live visual test. Keep broader exposure
 limitations documented instead of claiming every case is fixed.
+
+Track observed matching FXAA frames for the half-size warm-up, including when
+the user selects Performance directly. Already being at half size is not proof
+that 75 scene frames and 2.5 seconds have completed. Reject stale/future or wrong
+dimensions, count each observed frame once, and restart observation after a
+rendering interruption. Preserve the Present-only commit and bounded timeout.
+The post-v1.1.1 candidate also guards the checked 36-byte exposure feedback for
+five seconds after a committed resize/reset. Use the original adaptation shader's
+reset flag only for an explicit reset or invalid feedback, with a valid meter;
+do not clamp valid night-time exposures or write fabricated brightness values.
+Keep the intermediate resize: finite but wrong lighting and black NGX output
+are not proven to be repaired by this guard.
 
 For both build modes, runtime motion/video/upload hooks must be registered before
 rendering begins. Keep probes, readbacks, test commands and trigger filenames

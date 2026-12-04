@@ -5,6 +5,7 @@
 // temporal draw, fed with the game's depth, motion vectors and camera jitter.
 
 #include "host.h"
+#include "resolution_lookup.h"
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <nvsdk_ngx.h>
@@ -67,7 +68,9 @@ ID3D11Device *g_device = nullptr;
 ID3DDeviceContextState *g_clean_state = nullptr;
 ID3D11ComputeShader *g_decode = nullptr;
 NVSDK_NGX_Parameter *g_params = nullptr;
+NVSDK_NGX_Parameter *g_feature_params = nullptr;
 NVSDK_NGX_Handle *g_feature = nullptr;
+bool g_feature_needs_reset = false;
 
 ID3D11Texture2D *g_motion = nullptr, *g_output = nullptr;
 ID3D11ShaderResourceView *g_marks = nullptr;
@@ -497,6 +500,10 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 	if (g_feature != nullptr)
 		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
 	g_feature = nullptr;
+	if (g_feature_params != nullptr)
+		NVSDK_NGX_D3D11_DestroyParameters(g_feature_params);
+	g_feature_params = nullptr;
+	g_feature_needs_reset = true;
 	release(g_motion_uav);
 	release(g_motion);
 	release(g_output);
@@ -556,13 +563,19 @@ bool create(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &color, UIN
 		(g_inverted ? NVSDK_NGX_DLSS_Feature_Flags_DepthInverted : 0);
 	if (hdr)
 		params.InFeatureCreateFlags |= NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_AutoExposure;
+	const NVSDK_NGX_Result allocated = NVSDK_NGX_D3D11_AllocateParameters(&g_feature_params);
+	if (NVSDK_NGX_FAILED(allocated))
+	{
+		log_line("DLSS feature parameters: allocation failed 0x%08x", allocated);
+		return false;
+	}
 	for (const char *name : { NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
 			 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
 			 NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance })
-		g_params->Set(name, g_model);
+		g_feature_params->Set(name, g_model);
 	g_model_created = g_model;
 	log_line("DLSS model %u", g_model);
-	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_params, &params);
+	const NVSDK_NGX_Result result = NGX_D3D11_CREATE_DLSS_EXT(context, &g_feature, g_feature_params, &params);
 	log_line("DLSS create %ux%u -> %ux%u inverted=%d result=0x%08x", g_width, g_height, out_width, out_height, g_inverted, result);
 	log_line("DLSS formats: source=%u output=%u hdr=%d", color.Format, g_output_format, hdr);
 	return NVSDK_NGX_SUCCEED(result);
@@ -586,7 +599,8 @@ void read_jitter(ID3D11DeviceContext *context, UINT width, UINT height)
 	g_temporal_cb_id.store(reinterpret_cast<uint64_t>(buffer), std::memory_order_relaxed);
 	{
 		const std::lock_guard<std::mutex> lock(g_depth_mutex);
-		if (g_uploaded_motion_projection && g_uploaded_motion_frame == t_draw_frame)
+		if (g_uploaded_motion_projection && g_uploaded_motion_frame <= t_draw_frame &&
+			t_draw_frame - g_uploaded_motion_frame <= 1)
 		{
 			g_jitter[0][0] = g_uploaded_native_jitter[0];
 			g_jitter[0][1] = g_uploaded_native_jitter[1];
@@ -1048,12 +1062,15 @@ ID3D11Texture2D *upscale(
 	eval.InJitterOffsetX = g_sign == 4 ? 0 : (g_sign & 1) ? -jitter[0] : jitter[0];
 	eval.InJitterOffsetY = g_sign == 4 ? 0 : (g_sign & 2) ? -jitter[1] : jitter[1];
 	eval.InReset = g_frame > g_last_eval + 1;
+	eval.InReset |= g_feature_needs_reset ? 1 : 0;
 	eval.InReset |= t_draw_frame == g_camera_reset_frame.load();
 #ifdef ACS_DEV
+	report_motion_submission();
 	ProfileScope ngx_time(context, ProfileStage::Ngx);
 #endif
-	const NVSDK_NGX_Result result = g_perf_step == 5 ? NVSDK_NGX_Result_Success : NGX_D3D11_EVALUATE_DLSS_EXT(context, g_feature, g_params, &eval);
+	const NVSDK_NGX_Result result = g_perf_step == 5 ? NVSDK_NGX_Result_Success : NGX_D3D11_EVALUATE_DLSS_EXT(context, g_feature, g_feature_params, &eval);
 	done = NVSDK_NGX_SUCCEED(result);
+	if (done) g_feature_needs_reset = false;
 #ifdef ACS_DEV
 	g_diagnostic_eval_jitter[0] = eval.InJitterOffsetX;
 	g_diagnostic_eval_jitter[1] = eval.InJitterOffsetY;
@@ -1092,11 +1109,20 @@ ID3D11Texture2D *upscale(
 		{
 			capture_texture(context, depth, frame, L"depth");
 			capture_texture(context, g_motion, frame, L"motion");
+			if (g_bias_mask != nullptr) capture_texture(context, g_bias_mask, frame, L"bias");
 			if (g_game_motion != nullptr)
 				capture_texture(context, g_game_motion, frame, L"marks");
 		}
 		log_line("capture %d: jitter %.3f %.3f reset %d", frame, eval.InJitterOffsetX, eval.InJitterOffsetY, eval.InReset);
 			log_line("parts %d: game %.4f %.4f extra %.4f %.4f present %llu pass %llu cinematic=%d", frame, g_jitter[0][0], g_jitter[0][1], extra_x, extra_y, g_frame, g_pass_count, g_cinematic_active.load());
+			{
+				float desired_x = 0, desired_y = 0;
+				desired_camera_jitter(g_frame, g_width, desired_x, desired_y);
+				const std::lock_guard<std::mutex> metadata(g_depth_mutex);
+				log_line("capture timing %d: scene=%llu draw=%llu upload=%llu motion=%llu projection=%d desired=(%.4f,%.4f) native_parity=%d",
+					frame, g_frame, t_draw_frame, g_upload_frame.load(), g_uploaded_motion_frame,
+					g_uploaded_motion_projection, desired_x, desired_y, g_native_camera_parity.load());
+			}
 		if (g_capture == 0)
 			capture_write(context);
 	}
@@ -2115,7 +2141,12 @@ bool handle(ID3D11DeviceContext *context, uint32_t hash)
 					camera_upload(reinterpret_cast<uint64_t>(constants), upload);
 				const bool adjusted = !original_shadows() &&
 					!camera_correction_disabled() &&
-					have_upload && upload.frame == t_draw_frame && upload.corrected;
+					// An unchanged bound buffer still contains its recorded correction.
+					// Smooth Motion can expose a one-scene delay: never reinterpret
+					// that corrected matrix as an original, unjittered upload.
+					have_upload && upload.frame <= t_draw_frame &&
+					t_draw_frame - upload.frame <= 1 && upload.corrected &&
+					upload.width == g_upload_width.load() && upload.height == g_upload_height.load();
 				g_uploaded_motion_shift[0] = adjusted ? upload.extra_x : 0.0f;
 				g_uploaded_motion_shift[1] = adjusted ? upload.extra_y : 0.0f;
 				g_uploaded_motion_projection = adjusted && upload.projection && upload.native_valid;
@@ -2123,6 +2154,7 @@ bool handle(ID3D11DeviceContext *context, uint32_t hash)
 				g_uploaded_native_jitter[0] = upload.native_x;
 				g_uploaded_native_jitter[1] = upload.native_y;
 #ifdef ACS_DEV
+				remember_motion_submission(context, reinterpret_cast<uint64_t>(constants), upload, adjusted);
 				std::memcpy(g_uploaded_eye, upload.eye, sizeof(g_uploaded_eye));
 				std::memcpy(g_uploaded_direction, upload.direction, sizeof(g_uploaded_direction));
 #endif
@@ -2351,30 +2383,101 @@ void apply_mip_bias(ID3D11DeviceContext *context)
 }
 
 // The game's graphics settings hold the render resolution as two int32; it
-// rebuilds its render targets when they change. Found in the retail build with
-// this header timestamp; the adapter vendor sits 32 bytes before.
-constexpr DWORD kExeTimestamp = 0x57b2e43b;
-constexpr uintptr_t kResolutionOffset = 0x716283c;
+// rebuilds its render targets when they change. Verified build profiles live
+// in resolution_lookup.h; the adapter vendor sits 32 bytes before.
 
 int *game_resolution()
 {
-	static int *known = nullptr;
-	if (known != nullptr)
-		return known[-8] == 0x10de && known[0] >= 640 && known[0] <= 7680 ? known : nullptr;
+	static std::atomic<int *> known{ nullptr };
+	if (int *cached = known.load(std::memory_order_acquire))
+		return cached[-8] == 0x10de && cached[0] >= 640 && cached[0] <= 7680 &&
+			cached[1] >= 360 && cached[1] <= 4320 ? cached : nullptr;
 	const auto base = reinterpret_cast<const uint8_t *>(GetModuleHandleW(nullptr));
 	const auto dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
 	const auto nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-	if (nt->FileHeader.TimeDateStamp != kExeTimestamp)
-		return nullptr;
-	int *value = reinterpret_cast<int *>(const_cast<uint8_t *>(base) + kResolutionOffset);
-	MEMORY_BASIC_INFORMATION info;
-	if (VirtualQuery(value - 8, &info, sizeof(info)) == 0 || info.State != MEM_COMMIT ||
-		(info.Protect & PAGE_READWRITE) == 0)
-		return nullptr;
-	if (value[-8] != 0x10de || value[0] < 640 || value[0] > 7680 || value[1] < 360 || value[1] > 4320)
-		return nullptr; // not the NVIDIA settings block, or not loaded yet
-	known = value;
-	return value;
+	const size_t image_size = nt->OptionalHeader.SizeOfImage;
+	const uintptr_t resolution_offset = acs_resolution::known_offset(nt->FileHeader.TimeDateStamp, image_size);
+	if (resolution_offset != 0)
+	{
+		int *value = reinterpret_cast<int *>(const_cast<uint8_t *>(base) + resolution_offset);
+		acs_resolution::Settings settings;
+		if (acs_resolution::read(value, settings) &&
+			acs_resolution::plausible(settings, 0x10de, settings.words[1]))
+		{
+			known.store(value, std::memory_order_release);
+			log_line("resolution lookup: verified build timestamp=%08lx image=%zu rva=%llx size=%dx%d",
+				nt->FileHeader.TimeDateStamp, image_size, static_cast<unsigned long long>(resolution_offset), value[0], value[1]);
+			return value;
+		}
+	}
+	// An unknown build does not inherit the retail RVA. Observe only its own
+	// writable image data, then require one settings block to follow a genuine
+	// FXAA-size change before enabling any of the existing resolution writes.
+	static std::mutex lookup_mutex;
+	std::unique_lock<std::mutex> lookup_lock(lookup_mutex, std::try_to_lock);
+	if (!lookup_lock.owns_lock() || !g_device) return nullptr;
+	static acs_resolution::Lookup lookup;
+	const uint64_t now = GetTickCount64();
+	if (now < lookup.next_observation || lookup.last_frame == g_frame) return nullptr;
+	lookup.next_observation = now + 500;
+	lookup.last_frame = g_frame;
+	static DXGI_ADAPTER_DESC adapter_desc = {};
+	if (!adapter_desc.VendorId)
+	{
+		IDXGIDevice *dxgi = nullptr;
+		IDXGIAdapter *adapter = nullptr;
+		if (SUCCEEDED(g_device->QueryInterface(IID_PPV_ARGS(&dxgi))))
+		{
+			if (SUCCEEDED(dxgi->GetAdapter(&adapter)))
+			{
+				adapter->GetDesc(&adapter_desc);
+				adapter->Release();
+			}
+			dxgi->Release();
+		}
+		if (!adapter_desc.VendorId || !adapter_desc.DeviceId) return nullptr;
+		log_line("resolution lookup: unknown layout timestamp=%08lx image=%zu gpu=%04x:%04x; read-only calibration",
+			nt->FileHeader.TimeDateStamp, image_size, adapter_desc.VendorId, adapter_desc.DeviceId);
+	}
+	if (lookup.candidates.empty() && now >= lookup.next_scan)
+	{
+		lookup.next_scan = now + 10000;
+		lookup.scan(base, image_size, adapter_desc.VendorId, adapter_desc.DeviceId);
+		log_line("resolution lookup: %zu data candidates%s; change the game's resolution, wait two seconds, then change back to calibrate",
+			lookup.candidates.size(), lookup.overflow ? " (overflow; rejected)" : "");
+		for (const auto &candidate : lookup.candidates)
+			log_line("resolution candidate: rva=%llx size=%dx%d",
+				static_cast<unsigned long long>(reinterpret_cast<uint8_t *>(candidate.dimensions) - base),
+				candidate.dimensions[0], candidate.dimensions[1]);
+	}
+	if (g_fxaa_size_frame == ~0ull || g_fxaa_size_frame > g_frame || g_frame - g_fxaa_size_frame > 1 ||
+		g_fxaa_width < 640 || g_fxaa_height < 360) return nullptr;
+#ifdef ACS_DEV
+	static uint64_t next_candidate_report = 0;
+	if (now >= next_candidate_report)
+	{
+		next_candidate_report = now + 5000;
+		for (const auto &candidate : lookup.candidates)
+		{
+			acs_resolution::Settings settings;
+			if (acs_resolution::read(candidate.dimensions, settings))
+				log_line("resolution observation: rva=%llx settings=%dx%d fxaa=%ux%u seed=%dx%d confirmations=%u valid=%d",
+					static_cast<unsigned long long>(reinterpret_cast<uint8_t *>(candidate.dimensions) - base),
+					settings.width(), settings.height(), g_fxaa_width, g_fxaa_height,
+					candidate.seed_width, candidate.seed_height, candidate.changed_samples,
+					acs_resolution::plausible(settings, adapter_desc.VendorId, adapter_desc.DeviceId));
+		}
+	}
+#endif
+	if (int *value = lookup.observe_all(adapter_desc.VendorId, adapter_desc.DeviceId,
+		static_cast<int>(g_fxaa_width), static_cast<int>(g_fxaa_height)))
+	{
+		known.store(value, std::memory_order_release);
+		log_line("resolution lookup: calibrated rva=%llx size=%dx%d from a unique observed render-size change",
+			static_cast<unsigned long long>(reinterpret_cast<uint8_t *>(value) - base), value[0], value[1]);
+		return value;
+	}
+	return nullptr;
 }
 
 struct ResolutionRequest
@@ -2406,6 +2509,7 @@ void commit_game_resolution()
 		request.address[0] = request.width;
 		request.address[1] = request.height;
 		g_exposure_transition = { request.width, request.height, GetTickCount64(), true };
+		g_exposure_guard_until.store(GetTickCount64() + 5000);
 		g_exposure_reset_requested = false; // Cancel a reset for the previous size.
 		g_exposure_bad = 0;
 		log_line("preset: committed at Present -> %dx%d, ms=%llu", request.width, request.height, GetTickCount64());
@@ -2430,6 +2534,26 @@ void switch_to(Host *host, int *value, int width, int height, int patience)
 		return;
 	const int screen = static_cast<int>(host->extra[2]);
 	const int half = preset_width(screen, 3);
+	const int half_height = static_cast<int>(half * host->extra[3] / screen + 0.5f);
+	if (value[0] == half && value[1] == half_height && width != half &&
+		!lighting_warmup_ready(g_exposure_transition, GetTickCount64(), g_frame, half, half_height))
+	{
+		// A recent switch to Performance has not necessarily finished warming
+		// the lighting. Do not treat "already half size" as "already settled".
+		if (g_exposure_transition.width != half || g_exposure_transition.height != half_height)
+			g_exposure_transition = { half, half_height, GetTickCount64(), false };
+		observe_exposure_targets(g_exposure_transition, GetTickCount64(), g_frame,
+			g_fxaa_size_frame, g_fxaa_width, g_fxaa_height);
+		g_next_width = width; g_next_height = height; g_next_since = GetTickCount64();
+		g_rebuilt_at = g_exposure_transition.observed_frame == ~0ull ? 0 : g_exposure_transition.observed_frame;
+		g_rebuilt_since = g_exposure_transition.observed_ms;
+		log_line("lighting recovery: finishing existing half-size warm-up before %dx%d", width, height);
+#ifdef ACS_DEV
+		log_line("lighting warm-up: queued at ms=%llu, observed_ms=%llu frames=%u",
+			g_next_since, g_exposure_transition.observed_ms, g_exposure_transition.observed_frames);
+#endif
+		return;
+	}
 	if (value[0] != half && width != half)
 	{
 		g_next_width = width;
@@ -2914,20 +3038,24 @@ void apply_preset(Host *host)
 	const bool switching = g_switched_ms != 0 && GetTickCount64() < g_switched_ms + 1500;
 	host->extra[5] = value == nullptr ? 0.0f : static_cast<float>(switching ? -value[1] : value[1]);
 	watch_map(host, value);
+	if (!g_resolution_pending.load(std::memory_order_acquire))
+		observe_exposure_targets(g_exposure_transition, GetTickCount64(), g_frame,
+			g_fxaa_size_frame, g_fxaa_width, g_fxaa_height);
 	// The intermediate targets must really exist, including on screens without
 	// TAA. Preserve the lighting settle interval after observing that rebuild.
 	if (g_next_width != 0 && g_rebuilt_at == 0 && value != nullptr && !g_resolution_pending.load(std::memory_order_acquire) &&
 		g_fxaa_size_frame + 1 >= g_frame && g_fxaa_size_frame != ~0ull &&
 		g_fxaa_width == static_cast<UINT>(value[0]) && g_fxaa_height == static_cast<UINT>(value[1]))
 	{
-		g_rebuilt_at = g_frame;
-		g_rebuilt_since = GetTickCount64();
+		g_rebuilt_at = g_exposure_transition.observed_frame == ~0ull ? g_frame : g_exposure_transition.observed_frame;
+		g_rebuilt_since = g_exposure_transition.observed_frame == ~0ull ? GetTickCount64() : g_exposure_transition.observed_ms;
 #ifdef ACS_DEV
 		log_line("preset: intermediate targets ready at %ux%u, ms=%llu, temporal=%d", g_fxaa_width, g_fxaa_height,
 			g_rebuilt_since, g_temporal_seen + 1 >= g_frame);
 #endif
 	}
-	if (value != nullptr && g_next_width != 0 && ((g_rebuilt_at != 0 && g_frame >= g_rebuilt_at + 75 && GetTickCount64() >= g_rebuilt_since + 2500) ||
+	if (value != nullptr && g_next_width != 0 && ((g_rebuilt_at != 0 &&
+		lighting_warmup_ready(g_exposure_transition, GetTickCount64(), g_frame, value[0], value[1])) ||
 		GetTickCount64() >= g_next_since + 12000))
 	{
 		log_line("preset: second step -> %dx%d", g_next_width, g_next_height);
@@ -3672,6 +3800,7 @@ CORE_EXPORT bool core_draw(ID3D11DeviceContext *context, uint32_t hash, Host *ho
 		g_upload_width.store(g_width_render, std::memory_order_relaxed);
 		g_upload_height.store(g_height, std::memory_order_relaxed);
 		g_upload_screen_width.store(g_screen_width, std::memory_order_relaxed);
+		g_immediate_scene_frame.store(host->frame, std::memory_order_release);
 		publish_upload_frame(host->frame);
 		g_upload_patch_active.store(g_enabled && !g_failed && g_extra != 0 && super_resolution() && !g_map_open,
 			std::memory_order_relaxed);
@@ -3853,6 +3982,9 @@ CORE_EXPORT void core_stop()
 	if (g_feature != nullptr)
 		NVSDK_NGX_D3D11_ReleaseFeature(g_feature);
 	g_feature = nullptr;
+	if (g_feature_params != nullptr)
+		NVSDK_NGX_D3D11_DestroyParameters(g_feature_params);
+	g_feature_params = nullptr;
 	if (g_params != nullptr)
 		NVSDK_NGX_D3D11_DestroyParameters(g_params);
 	g_params = nullptr;

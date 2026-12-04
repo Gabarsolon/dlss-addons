@@ -1,4 +1,4 @@
-Assassin's Creed Syndicate DLSS 1.1.1
+Assassin's Creed Syndicate DLSS 1.1.3
 
 1. Close the game and install ReShade with FULL add-on support for ACS.exe (Direct3D 10/11/12).
 2. Extract this ZIP beside ACS.exe. Obtain nvngx_dlss.dll separately from https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel and place it there too.
@@ -19,8 +19,13 @@ For HDR, keep the original renodx-anvilnext2.addon64 (Voosh, version 20250615)
 installed separately. This update patches the DLSS add-on only. Keep the game
 on FXAA. It fixes missing SR HUD and packed-normal corruption with that profile.
 HDR users should leave DLSS enabled initially; after initialization an F8
-comparison retains the normal correction. Native HDR DLAA, HDR videos/menus,
-other GPUs and performance overhead need broader testing.
+comparison retains the normal correction. Other HDR profiles, GPUs and performance overhead need broader testing.
 
-Steam build preset detection is unchanged. If Quality says the executable is
-not recognised, include ACS.exe build details and acsdlss.log in your report.
+Updated Ubisoft builds are recognized. On unfamiliar builds, change in-game
+resolution, return to gameplay for at least two seconds, then change back to
+calibrate. Ambiguous layouts remain disabled; include acsdlss.log in your report.
+
+SMOOTH MOTION
+Tested with DLAA and Performance + Extra Jitter in SDR. The tested RenoDX HDR
+profile produces a black screen with Smooth Motion even without our add-on.
+Leave Smooth Motion off when using that HDR profile.

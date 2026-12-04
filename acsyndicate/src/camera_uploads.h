@@ -52,6 +52,9 @@ std::atomic<unsigned> g_upload_width{ 0 }, g_upload_height{ 0 };
 std::atomic<unsigned> g_upload_screen_width{ 0 };
 std::atomic<bool> g_upload_patch_active{ false };
 std::atomic<uint64_t> g_upload_frame{ 0 };
+// Present can run on a different driver thread under Smooth Motion. Its thread
+// local g_frame is not the scene frame published by immediate-context draws.
+std::atomic<uint64_t> g_immediate_scene_frame{ 0 };
 std::atomic<int> g_native_camera_parity{ -1 };
 std::atomic<uint64_t> g_full_camera_from{ 0 }, g_camera_reset_frame{ ~0ull };
 std::atomic<HWND> g_upload_window{ nullptr };
@@ -60,6 +63,7 @@ thread_local std::unordered_map<uint64_t, MappedUpload> t_uploads;
 struct CameraUpload
 {
 	uint64_t frame;
+	unsigned width = 0, height = 0;
 	uint64_t revision = 0;
 	float x, y;
 	float extra_x = 0, extra_y = 0;
@@ -80,6 +84,64 @@ struct AoUpload { uint64_t frame, revision; float values[36]; };
 std::unordered_map<uint64_t, AoUpload> g_ao_uploads;
 struct TemporalUpload { uint64_t frame = ~0ull; float x = 0, y = 0; };
 TemporalUpload g_temporal_upload;
+
+#ifdef ACS_DEV
+struct MotionSubmissionProbe {
+	uint64_t camera_frame = ~0ull, camera_revision = 0, record_frame = 0, resource = 0;
+	bool adjusted = false;
+};
+std::mutex g_motion_submission_mutex;
+std::unordered_map<uint64_t, MotionSubmissionProbe> g_motion_recording_probe, g_motion_finished_probe;
+MotionSubmissionProbe g_motion_submitted_probe;
+void remember_motion_submission(ID3D11DeviceContext *context, uint64_t resource, const CameraUpload &upload, bool adjusted)
+{
+	if (context->GetType() != D3D11_DEVICE_CONTEXT_DEFERRED) return;
+	const std::lock_guard<std::mutex> lock(g_motion_submission_mutex);
+	g_motion_recording_probe[reinterpret_cast<uint64_t>(context)] =
+		{ upload.frame, upload.revision, t_draw_frame, resource, adjusted };
+}
+void on_motion_submission(reshade::api::command_list *primary, reshade::api::command_list *secondary)
+{
+	const std::shared_lock<std::shared_mutex> callback(g_upload_callbacks);
+	if (g_upload_stopping.load() || primary->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+	const std::lock_guard<std::mutex> lock(g_motion_submission_mutex);
+	const uint64_t key = secondary->get_native();
+	// This event's native handle is not guaranteed to be an ID3D11DeviceContext.
+	// Match the recording key we observed on a real draw; do not query COM here.
+	// FinishCommandList reports (finished list, recording context), whereas
+	// ExecuteCommandList reports (executing context, finished list).
+	const auto recording = g_motion_recording_probe.find(key);
+	if (recording != g_motion_recording_probe.end())
+	{
+		g_motion_finished_probe[primary->get_native()] = recording->second;
+		g_motion_recording_probe.erase(recording);
+	}
+	else
+	{
+		const auto found = g_motion_finished_probe.find(key);
+		if (found != g_motion_finished_probe.end()) g_motion_submitted_probe = found->second;
+	}
+}
+void on_motion_list_destroy(reshade::api::command_list *list)
+{
+	const std::shared_lock<std::shared_mutex> callback(g_upload_callbacks);
+	if (g_upload_stopping.load()) return;
+	const std::lock_guard<std::mutex> lock(g_motion_submission_mutex);
+	g_motion_finished_probe.erase(list->get_native());
+	g_motion_recording_probe.erase(list->get_native());
+}
+void report_motion_submission()
+{
+	static uint64_t last_report = 0;
+	if (g_uploaded_motion_frame == g_frame || GetTickCount64() < last_report + 1000) return;
+	last_report = GetTickCount64();
+	const std::lock_guard<std::mutex> lock(g_motion_submission_mutex);
+	const auto &submitted = g_motion_submitted_probe;
+	log_line("motion submission mismatch: scene=%llu global_camera=%llu submitted_camera=%llu submitted_revision=%llu recorded_scene=%llu adjusted=%d resource=%llx lists=%zu",
+		g_frame, g_uploaded_motion_frame, submitted.camera_frame, submitted.camera_revision,
+		submitted.record_frame, submitted.adjusted, submitted.resource, g_motion_finished_probe.size());
+}
+#endif
 
 // Read-only snapshots also cover perspective scenes which omit the motion/TAA
 // draws. Their bound constant buffers still provide current and previous views.
@@ -166,8 +228,20 @@ void on_upload_present(reshade::api::command_queue *queue, reshade::api::swapcha
 	if (window == g_upload_window.load())
 	{
 		commit_game_resolution();
+		const uint64_t scene = g_immediate_scene_frame.load(std::memory_order_acquire);
+#ifdef ACS_DEV
+		static unsigned thread_reports = 0;
+		if (scene != g_frame && thread_reports < 5)
+		{
+			++thread_reports;
+			log_line("camera Present clock: callback_local=%llu immediate_scene=%llu next_upload=%llu thread=%lu",
+				g_frame, scene, scene + 1, GetCurrentThreadId());
+		}
+#endif
 		if (g_upload_width.load() != 0)
-			g_upload_frame.fetch_add(1, std::memory_order_relaxed);
+			// Generated presentations may repeat without new game draws. Keep
+			// uploads on the next scene frame instead of advancing a second clock.
+			publish_upload_frame(scene + 1);
 	}
 }
 
@@ -240,6 +314,7 @@ void on_upload_unmap(reshade::api::device *, reshade::api::resource resource)
 	{
 		CameraUpload current = {};
 		current.frame = g_upload_frame.load();
+		current.width = width; current.height = height;
 		current.x = v[42] * width;
 		current.y = v[46] * height;
 #ifdef ACS_DEV
@@ -416,6 +491,8 @@ void start_upload_observer(HMODULE module)
 	g_upload_registered = true;
 #ifdef ACS_DEV
 	reshade::register_event<reshade::addon_event::reshade_present>(on_scene_state);
+	reshade::register_event<reshade::addon_event::execute_secondary_command_list>(on_motion_submission);
+	reshade::register_event<reshade::addon_event::destroy_command_list>(on_motion_list_destroy);
 	start_character_probe();
 #else
 	start_character_runtime();
@@ -435,6 +512,8 @@ void stop_upload_observer()
 	{
 #ifdef ACS_DEV
 		reshade::unregister_event<reshade::addon_event::reshade_present>(on_scene_state);
+		reshade::unregister_event<reshade::addon_event::execute_secondary_command_list>(on_motion_submission);
+		reshade::unregister_event<reshade::addon_event::destroy_command_list>(on_motion_list_destroy);
 		unregister_character_probe();
 #else
 		unregister_character_runtime();

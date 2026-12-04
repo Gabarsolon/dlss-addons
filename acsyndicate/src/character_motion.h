@@ -226,7 +226,8 @@ void capture_character_motion(ID3D11DeviceContext *context, uint32_t pixel, ID3D
 {
     const bool moving_stencil = moving_geometry_stencil(context);
     if (!g_character_motion_enabled.load(std::memory_order_relaxed) || t_character_replay || (!character_motion_material(pixel) && !moving_stencil) ||
-        offset > UINT_MAX || g_upload_width.load() + 8 >= g_upload_screen_width.load()) return;
+        offset > UINT_MAX || g_upload_width.load() == 0 || g_upload_screen_width.load() == 0 ||
+        g_upload_width.load() > g_upload_screen_width.load()) return;
     const std::shared_lock<std::shared_mutex> callback(g_upload_callbacks);
     if (g_upload_stopping.load(std::memory_order_acquire)) return;
     D3D11_VIEWPORT viewport = {}; UINT n = 1;
@@ -268,7 +269,7 @@ void capture_character_motion(ID3D11DeviceContext *context, uint32_t pixel, ID3D
     release(vertex);
     if (shader.hash == 0) return;
     const bool is_vehicle = shader.hash == 0x66cdc958 || shader.hash == 0x6ac9b637;
-    if (is_vehicle ? !g_vehicle_motion_user_enabled.load() : !g_character_motion_user_enabled.load()) return;
+    if (is_vehicle ? (!g_vehicle_motion_user_enabled.load() || g_upload_width.load() + 8 >= g_upload_screen_width.load()) : !g_character_motion_user_enabled.load()) return;
     const auto frame = g_upload_frame.load();
     ID3D11Buffer *camera = nullptr;
     context->VSGetConstantBuffers(2, 1, &camera);
@@ -524,7 +525,7 @@ void capture_character_history(ID3D11DeviceContext *context, CharacterMotionDraw
 
 void resolve_character_motion(ID3D11DeviceContext *context)
 {
-    if (!g_character_motion_enabled.load() || g_cinematic_active.load() || !super_resolution() || !init_character_motion(context)) return;
+    if (!g_character_motion_enabled.load() || g_cinematic_active.load() || !init_character_motion(context)) return;
     const std::lock_guard<std::mutex> lock(g_character_motion_mutex);
 #ifdef ACS_DEV
     const bool capture = g_character_motion_capture && g_picture_count == 0 &&
@@ -580,7 +581,7 @@ void resolve_character_motion(ID3D11DeviceContext *context)
             const uint64_t latest = draw.frame[0] == ~0ull ? draw.frame[1] : draw.frame[1] == ~0ull ? draw.frame[0] : (draw.frame[0] > draw.frame[1] ? draw.frame[0] : draw.frame[1]);
             if (latest != ~0ull && g_frame > latest + 120) { draw.drop(); it = g_character_motion_draws.erase(it); continue; }
             const bool is_vehicle = it->first.shader == 0x66cdc958 || it->first.shader == 0x6ac9b637;
-            const bool family_enabled = is_vehicle ? g_vehicle_motion_user_enabled.load() : g_character_motion_user_enabled.load();
+            const bool family_enabled = is_vehicle ? (g_vehicle_motion_user_enabled.load() && super_resolution()) : g_character_motion_user_enabled.load();
             if (family_enabled && draw.ring_ready && g_character_camera_frames[before] != ~0ull && g_character_camera_frames[before] + 1 == g_frame &&
                 draw.frame[at] == g_frame &&
                 draw.width == g_width && draw.height == g_height && g_frame != g_camera_reset_frame.load())

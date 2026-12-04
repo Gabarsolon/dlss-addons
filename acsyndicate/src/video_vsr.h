@@ -58,11 +58,77 @@ float4 ps(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
                   Original.SampleLevel(Linear,uv,0).a);
 }
 )";
+// Decode the SDR planes before any HDR shader replacement. Keep the original
+// Bink matrix, UV crop and alpha/fade; the SDK accepts SDR color, not HDR output.
+const char kVideoSdrPixelSource[] = R"(
+cbuffer Bink : register(b5) { float4 RedRow; float4 GreenRow; float4 BlueRow; float4 Settings; };
+Texture2D<float4> Y : register(t0);
+Texture2D<float4> Cr : register(t1);
+Texture2D<float4> Cb : register(t2);
+Texture2D<float4> Alpha : register(t3);
+SamplerState VideoSampler : register(s12);
+float4 ps(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 yuv = float4(Y.SampleLevel(VideoSampler,uv,0).r,
+                        Cr.SampleLevel(VideoSampler,uv,0).r,
+                        Cb.SampleLevel(VideoSampler,uv,0).r,1);
+    return float4(saturate(float3(dot(RedRow,yuv),dot(GreenRow,yuv),dot(BlueRow,yuv))),
+                  Alpha.SampleLevel(VideoSampler,uv,0).r * Settings.x);
+}
+)";
+// Convert the enhanced SDR RGB back through the inverse of that same matrix.
+// The retained game/RenoDX pixel shader then performs its HDR conversion once.
+// Full-size float planes retain enhanced chroma detail and out-of-range values.
+const char kVideoEncodeSource[] = R"(
+cbuffer Bink : register(b0) { float4 RedRow; float4 GreenRow; float4 BlueRow; float4 Settings; };
+Texture2D<float4> Enhanced : register(t0);
+Texture2D<float4> Original : register(t1);
+SamplerState Linear : register(s0);
+RWTexture2D<float> Y : register(u0);
+RWTexture2D<float> Cr : register(u1);
+RWTexture2D<float> Cb : register(u2);
+RWTexture2D<float> Alpha : register(u3);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint w, h; Y.GetDimensions(w,h);
+    if (id.x >= w || id.y >= h) return;
+    float3 rgb = Enhanced.Load(int3(id.xy,0)).rgb - float3(RedRow.w,GreenRow.w,BlueRow.w);
+    float3 c0 = cross(GreenRow.xyz,BlueRow.xyz);
+    float3 c1 = cross(BlueRow.xyz,RedRow.xyz);
+    float3 c2 = cross(RedRow.xyz,GreenRow.xyz);
+    float determinant = dot(RedRow.xyz,c0);
+    float3 yuv = (c0*rgb.r+c1*rgb.g+c2*rgb.b)/determinant;
+    Y[id.xy]=yuv.x; Cr[id.xy]=yuv.y; Cb[id.xy]=yuv.z;
+    float a = Original.SampleLevel(Linear,(id.xy+0.5)/float2(w,h),0).a;
+    Alpha[id.xy]=abs(Settings.x)>0.0000001 ? a/Settings.x : 0;
+}
+)";
+// SRV/UAV-only SDK textures avoid the profile's render-target upgrades.
+const char kVideoPackSource[] = R"(
+Texture2D<float4> Converted : register(t0);
+RWTexture2D<unorm float4> Packed : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    uint w, h; Packed.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    Packed[id.xy] = saturate(Converted.Load(int3(id.xy, 0)));
+}
+)";
 NVSDK_NGX_Parameter *g_video_params = nullptr;
 NVSDK_NGX_Handle *g_video_feature = nullptr;
 ID3D11Texture2D *g_video_input = nullptr, *g_video_output = nullptr;
 ID3D11RenderTargetView *g_video_input_rtv = nullptr;
 ID3D11ShaderResourceView *g_video_input_srv = nullptr, *g_video_output_srv = nullptr;
+ID3D11Texture2D *g_video_conversion = nullptr;
+ID3D11RenderTargetView *g_video_conversion_rtv = nullptr;
+ID3D11ShaderResourceView *g_video_conversion_srv = nullptr;
+ID3D11UnorderedAccessView *g_video_input_uav = nullptr;
+ID3D11ComputeShader *g_video_pack = nullptr;
+ID3D11PixelShader *g_video_sdr_ps = nullptr;
+ID3D11ComputeShader *g_video_encode = nullptr;
+ID3D11Texture2D *g_video_encoded[4] = {};
+ID3D11ShaderResourceView *g_video_encoded_srv[4] = {};
+ID3D11UnorderedAccessView *g_video_encoded_uav[4] = {};
+bool g_video_hdr_target = false;
 ID3D11VertexShader *g_video_vs = nullptr;
 ID3D11PixelShader *g_video_ps = nullptr;
 ID3D11RasterizerState *g_video_raster = nullptr;
@@ -148,10 +214,15 @@ bool run_video_dlaa(ID3D11DeviceContext *context, ID3D11Resource *color, UINT wi
 
 void drop_video_textures()
 {
+    for (auto *&view : g_video_encoded_uav) release(view);
+    for (auto *&view : g_video_encoded_srv) release(view);
+    for (auto *&texture : g_video_encoded) release(texture);
+    release(g_video_input_uav); release(g_video_conversion_rtv); release(g_video_conversion_srv);
+    release(g_video_conversion);
     release(g_video_input_rtv); release(g_video_input_srv); release(g_video_output_srv);
     release(g_video_input); release(g_video_output);
 }
-bool prepare_video_vsr(ID3D11DeviceContext *context, UINT width, UINT height, UINT out_width, UINT out_height, bool use_vsr)
+bool prepare_video_vsr(ID3D11DeviceContext *context, UINT width, UINT height, UINT out_width, UINT out_height, bool use_vsr, bool hdr_target)
 {
     if ((!g_params && !init(context)) || (use_vsr && g_video_failed)) return false;
     if (use_vsr && !g_video_feature)
@@ -195,20 +266,65 @@ bool prepare_video_vsr(ID3D11DeviceContext *context, UINT width, UINT height, UI
             if (FAILED(g_device->CreateRasterizerState(&raster, &g_video_raster))) return false;
         }
     }
+    if (hdr_target && !g_video_pack)
+    {
+        ID3DBlob *code = nullptr;
+        if (FAILED(D3DCompile(kVideoPackSource,sizeof(kVideoPackSource),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))) return false;
+        const HRESULT result = g_device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&g_video_pack);
+        release(code); if (FAILED(result)) return false;
+    }
+    if (hdr_target && !g_video_sdr_ps)
+    {
+        ID3DBlob *code = nullptr;
+        if (FAILED(D3DCompile(kVideoSdrPixelSource,sizeof(kVideoSdrPixelSource),nullptr,nullptr,nullptr,"ps","ps_5_0",0,0,&code,nullptr))) return false;
+        const HRESULT result = g_device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&g_video_sdr_ps);
+        release(code); if (FAILED(result)) return false;
+    }
+    if (hdr_target && !g_video_encode)
+    {
+        ID3DBlob *code = nullptr;
+        if (FAILED(D3DCompile(kVideoEncodeSource,sizeof(kVideoEncodeSource),nullptr,nullptr,nullptr,"main","cs_5_0",0,0,&code,nullptr))) return false;
+        const HRESULT result = g_device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&g_video_encode);
+        release(code); if (FAILED(result)) return false;
+    }
     if (g_video_input && width == g_video_width && height == g_video_height &&
-        out_width == g_video_out_width && out_height == g_video_out_height) return true;
+        out_width == g_video_out_width && out_height == g_video_out_height && hdr_target == g_video_hdr_target) return true;
     drop_video_textures();
     D3D11_TEXTURE2D_DESC desc = {}; desc.Width = width; desc.Height = height;
     desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (hdr_target ? D3D11_BIND_UNORDERED_ACCESS : D3D11_BIND_RENDER_TARGET);
     if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_video_input)) ||
-        FAILED(g_device->CreateRenderTargetView(g_video_input, nullptr, &g_video_input_rtv)) ||
         FAILED(g_device->CreateShaderResourceView(g_video_input, nullptr, &g_video_input_srv))) { drop_video_textures(); return false; }
+    if (hdr_target)
+    {
+        if (FAILED(g_device->CreateUnorderedAccessView(g_video_input,nullptr,&g_video_input_uav))) { drop_video_textures(); return false; }
+        desc.Format=DXGI_FORMAT_R32G32B32A32_FLOAT; desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(g_device->CreateTexture2D(&desc,nullptr,&g_video_conversion)) ||
+            FAILED(g_device->CreateRenderTargetView(g_video_conversion,nullptr,&g_video_conversion_rtv)) ||
+            FAILED(g_device->CreateShaderResourceView(g_video_conversion,nullptr,&g_video_conversion_srv))) { drop_video_textures(); return false; }
+    }
+    else if (FAILED(g_device->CreateRenderTargetView(g_video_input,nullptr,&g_video_input_rtv))) { drop_video_textures(); return false; }
+    desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.Width = out_width; desc.Height = out_height;
     desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
     if (FAILED(g_device->CreateTexture2D(&desc, nullptr, &g_video_output)) ||
         FAILED(g_device->CreateShaderResourceView(g_video_output, nullptr, &g_video_output_srv))) { drop_video_textures(); return false; }
+    D3D11_TEXTURE2D_DESC actual = {}; g_video_input->GetDesc(&actual);
+    if (actual.Format != DXGI_FORMAT_R8G8B8A8_UNORM) { drop_video_textures(); return false; }
+    g_video_output->GetDesc(&actual);
+    if (actual.Format != DXGI_FORMAT_R8G8B8A8_UNORM) { drop_video_textures(); return false; }
+    if (hdr_target)
+    {
+        desc.Format=DXGI_FORMAT_R32_FLOAT;
+        for (unsigned i=0;i<4;++i)
+            if (FAILED(g_device->CreateTexture2D(&desc,nullptr,&g_video_encoded[i])) ||
+                FAILED(g_device->CreateShaderResourceView(g_video_encoded[i],nullptr,&g_video_encoded_srv[i])) ||
+                FAILED(g_device->CreateUnorderedAccessView(g_video_encoded[i],nullptr,&g_video_encoded_uav[i]))) { drop_video_textures(); return false; }
+    }
     g_video_width = width; g_video_height = height; g_video_out_width = out_width; g_video_out_height = out_height;
+    g_video_hdr_target = hdr_target;
+    if (hdr_target) log_line("video VSR: SDR enhancement before original HDR conversion, %ux%u -> %ux%u",width,height,out_width,out_height);
     return true;
 }
 
@@ -222,6 +338,12 @@ struct VideoDrawState
     UINT reference = 0, mask = 0, count = 16;
     FLOAT factor[4] = {};
     D3D11_VIEWPORT viewports[16] = {};
+    ID3D11PixelShader *pixel = nullptr;
+    ID3D11VertexShader *vertex = nullptr;
+    ID3D11Buffer *bink = nullptr;
+    ID3D11InputLayout *layout = nullptr;
+    ID3D11ShaderResourceView *planes[4] = {};
+    D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
     explicit VideoDrawState(ID3D11DeviceContext *context)
     {
         context->OMGetRenderTargets(8, targets, &depth);
@@ -235,11 +357,30 @@ struct VideoDrawState
         context->OMSetDepthStencilState(depth_state, reference);
         context->OMSetBlendState(blend, factor, mask);
         context->RSSetState(raster); context->RSSetViewports(count, viewports);
+        if (pixel)
+        {
+            context->PSSetShader(pixel,nullptr,0); context->VSSetShader(vertex,nullptr,0);
+            context->PSSetShaderResources(0,4,planes);
+            context->IASetInputLayout(layout); context->IASetPrimitiveTopology(topology);
+        }
+    }
+    bool retain_video_color(ID3D11DeviceContext *context)
+    {
+        context->PSGetConstantBuffers(5,1,&bink);
+        if (!bink) return false;
+        D3D11_BUFFER_DESC desc={}; bink->GetDesc(&desc);
+        if (desc.ByteWidth!=64) return false;
+        context->PSGetShader(&pixel,nullptr,nullptr); context->VSGetShader(&vertex,nullptr,nullptr);
+        context->IAGetInputLayout(&layout); context->IAGetPrimitiveTopology(&topology);
+        context->PSGetShaderResources(0,4,planes);
+        return pixel && vertex && planes[0] && planes[1] && planes[2] && planes[3];
     }
     ~VideoDrawState()
     {
         for (auto *&target : targets) release(target);
         release(depth); release(depth_state); release(blend); release(raster);
+        release(pixel); release(vertex); release(bink); release(layout);
+        for (auto *&view : planes) release(view);
     }
 };
 
@@ -314,9 +455,10 @@ template<class Draw> bool render_video_vsr(ID3D11DeviceContext *context, Draw dr
     const bool target_2d = target_view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D && target_view.Texture2D.MipSlice == 0;
     const bool target_slice = target_view.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2DARRAY &&
         target_view.Texture2DArray.MipSlice == 0 && target_view.Texture2DArray.ArraySize == 1;
+    const bool hdr_target = target_view.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
     if ((!target_2d && !target_slice) ||
         (target_view.Format != DXGI_FORMAT_R8G8B8A8_UNORM && target_view.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
-         target_view.Format != DXGI_FORMAT_B8G8R8A8_UNORM && target_view.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
+         target_view.Format != DXGI_FORMAT_B8G8R8A8_UNORM && target_view.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB && !hdr_target))
         return video_vsr_bypass(4,"target format=%u view=%u mip=%u",target_view.Format,target_view.ViewDimension,target_view.Texture2D.MipSlice);
     ID3D11Resource *resource = nullptr; saved.targets[0]->GetResource(&resource);
     D3D11_TEXTURE2D_DESC output = {}; static_cast<ID3D11Texture2D *>(resource)->GetDesc(&output); release(resource);
@@ -365,27 +507,39 @@ template<class Draw> bool render_video_vsr(ID3D11DeviceContext *context, Draw dr
             plane[3].Width,plane[3].Height,output.Width,output.Height,valid);
     }
     if (!valid) return video_vsr_bypass(7,"plane dimensions/formats: Y=%ux%u/%u Cr=%ux%u/%u Cb=%ux%u/%u A=%ux%u/%u target=%ux%u",plane[0].Width,plane[0].Height,formats[0],plane[1].Width,plane[1].Height,formats[1],plane[2].Width,plane[2].Height,formats[2],plane[3].Width,plane[3].Height,formats[3],output.Width,output.Height);
+    if (hdr_target && !saved.retain_video_color(context))
+        return video_vsr_bypass(11,"unsupported video conversion constants/pipeline; retaining original draw");
     bool use_vsr=g_video_vsr_enabled.load() && output.Width>width+8 && output.Height>height+8;
     UINT input_width=use_vsr?width:output.Width, input_height=use_vsr?height:output.Height;
-    if (!prepare_video_vsr(context,input_width,input_height,output.Width,output.Height,use_vsr))
+    if (!prepare_video_vsr(context,input_width,input_height,output.Width,output.Height,use_vsr,hdr_target))
     {
         if (!use_vsr) return video_vsr_bypass(8,"SDK or resource preparation failed");
         use_vsr=false; input_width=output.Width; input_height=output.Height;
-        if (!prepare_video_vsr(context,input_width,input_height,output.Width,output.Height,false)) return false;
+        if (!prepare_video_vsr(context,input_width,input_height,output.Width,output.Height,false,hdr_target)) return false;
     }
-    // Replay the original conversion draw at native video size. Retain its VS,
-    // UV crop, YUV coefficients and video alpha; never reverse a scaled RGB frame.
+    // Retain the original geometry/UV crop and conversion coefficients. HDR
+    // targets need SDR decoding here and the retained color shader after DLAA.
     const float clear[4] = {};
-    context->OMSetRenderTargets(1, &g_video_input_rtv, nullptr);
+    ID3D11RenderTargetView *conversion = hdr_target ? g_video_conversion_rtv : g_video_input_rtv;
+    context->OMSetRenderTargets(1, &conversion, nullptr);
     context->OMSetBlendState(nullptr, nullptr, ~0u); context->OMSetDepthStencilState(nullptr, 0);
     context->RSSetState(g_video_raster);
+    if (hdr_target) context->PSSetShader(g_video_sdr_ps,nullptr,0);
     D3D11_VIEWPORT native = {0,0,float(input_width),float(input_height),viewport.MinDepth,viewport.MaxDepth};
-    context->RSSetViewports(1, &native); context->ClearRenderTargetView(g_video_input_rtv, clear);
+    context->RSSetViewports(1, &native); context->ClearRenderTargetView(conversion, clear);
     draw(); saved.restore(context);
     NVSDK_NGX_Result result=NVSDK_NGX_Result_Success;
     bool dlaa=false;
     {
         CleanState clean(context); if (!clean.context) return false;
+        if (hdr_target)
+        {
+            context->CSSetShader(g_video_pack,nullptr,0);
+            context->CSSetShaderResources(0,1,&g_video_conversion_srv);
+            context->CSSetUnorderedAccessViews(0,1,&g_video_input_uav,nullptr);
+            context->Dispatch((input_width+7)/8,(input_height+7)/8,1);
+            context->ClearState();
+        }
         if (use_vsr)
         {
             NVSDK_NGX_D3D11_VSR_Eval_Params eval = {}; eval.pInput = g_video_input; eval.pOutput = g_video_output;
@@ -398,14 +552,27 @@ template<class Draw> bool render_video_vsr(ID3D11DeviceContext *context, Draw dr
             context->ClearState();
             dlaa=run_video_dlaa(context,use_vsr?g_video_output:g_video_input,output.Width,output.Height);
             context->ClearState();
-            context->OMSetRenderTargets(1, saved.targets, nullptr);
-            context->OMSetBlendState(saved.blend, saved.factor, saved.mask);
-            context->VSSetShader(g_video_vs, nullptr, 0); context->PSSetShader(g_video_ps, nullptr, 0);
-            ID3D11ShaderResourceView *views[2] = { dlaa?g_video_dlaa_srv:use_vsr?g_video_output_srv:g_video_input_srv, g_video_input_srv };
-            context->PSSetShaderResources(0, 2, views); context->PSSetSamplers(0, 1, &g_linear);
-            context->RSSetState(g_video_raster); context->RSSetViewports(1, &viewport);
-            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            context->Draw(3, 0);
+            if (hdr_target)
+            {
+                context->CSSetShader(g_video_encode,nullptr,0);
+                context->CSSetConstantBuffers(0,1,&saved.bink);
+                ID3D11ShaderResourceView *views[2] = { dlaa?g_video_dlaa_srv:use_vsr?g_video_output_srv:g_video_input_srv, g_video_conversion_srv };
+                context->CSSetShaderResources(0,2,views); context->CSSetSamplers(0,1,&g_linear);
+                context->CSSetUnorderedAccessViews(0,4,g_video_encoded_uav,nullptr);
+                context->Dispatch((output.Width+7)/8,(output.Height+7)/8,1);
+                context->ClearState();
+            }
+            else
+            {
+                context->OMSetRenderTargets(1, saved.targets, nullptr);
+                context->OMSetBlendState(saved.blend, saved.factor, saved.mask);
+                context->VSSetShader(g_video_vs, nullptr, 0); context->PSSetShader(g_video_ps, nullptr, 0);
+                ID3D11ShaderResourceView *views[2] = { dlaa?g_video_dlaa_srv:use_vsr?g_video_output_srv:g_video_input_srv, g_video_input_srv };
+                context->PSSetShaderResources(0, 2, views); context->PSSetSamplers(0, 1, &g_linear);
+                context->RSSetState(g_video_raster); context->RSSetViewports(1, &viewport);
+                context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context->Draw(3, 0);
+            }
         }
     }
     if (NVSDK_NGX_FAILED(result))
@@ -413,6 +580,20 @@ template<class Draw> bool render_video_vsr(ID3D11DeviceContext *context, Draw dr
         g_video_failed = true;
         log_line("video VSR: evaluate failed 0x%08x; retrying with DLAA only",result);
         return render_video_vsr(context,draw);
+    }
+    if (hdr_target)
+    {
+        // CleanState restored all of the original shader's constants/samplers,
+        // including RenoDX's settings. Only its four video planes change.
+        context->OMSetRenderTargets(1,saved.targets,nullptr);
+        context->OMSetBlendState(saved.blend,saved.factor,saved.mask);
+        context->OMSetDepthStencilState(nullptr,0);
+        context->VSSetShader(g_video_vs,nullptr,0); context->PSSetShader(saved.pixel,nullptr,0);
+        context->PSSetShaderResources(0,4,g_video_encoded_srv);
+        context->IASetInputLayout(nullptr); context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->RSSetState(g_video_raster); context->RSSetViewports(1,&viewport);
+        context->Draw(3,0);
+        saved.restore(context);
     }
     static bool evaluated = false;
     if (use_vsr && !evaluated) { evaluated = true; log_line("video VSR: active %ux%u -> %ux%u quality=%u", width,height,output.Width,output.Height,g_video_vsr_quality.load()); }
@@ -422,8 +603,24 @@ template<class Draw> bool render_video_vsr(ID3D11DeviceContext *context, Draw dr
         g_video_capture_requested = false;
         const auto suffix = std::to_wstring(GetTickCount64());
         capture_texture(context, g_video_input, 0, (L"video_input_" + suffix).c_str());
+        if (hdr_target && g_video_conversion)
+            capture_texture(context,g_video_conversion,0,(L"video_conversion_sdr_"+suffix).c_str());
         if (use_vsr) capture_texture(context, g_video_output, 0, (L"video_output_" + suffix).c_str());
         if (dlaa) capture_texture(context,g_video_dlaa_output,0,(L"video_dlaa_"+suffix).c_str());
+        if (hdr_target)
+        {
+            ID3D11Resource *target = nullptr; saved.targets[0]->GetResource(&target);
+            D3D11_TEXTURE2D_DESC desc = output; desc.ArraySize=1; desc.MipLevels=1;
+            desc.BindFlags=desc.MiscFlags=desc.CPUAccessFlags=0; desc.Usage=D3D11_USAGE_DEFAULT;
+            ID3D11Texture2D *selected = nullptr;
+            if (SUCCEEDED(g_device->CreateTexture2D(&desc,nullptr,&selected)))
+            {
+                const UINT layer = target_slice ? target_view.Texture2DArray.FirstArraySlice : 0;
+                context->CopySubresourceRegion(selected,0,0,0,0,target,D3D11CalcSubresource(0,layer,output.MipLevels),nullptr);
+                capture_texture(context,selected,0,(L"video_composed_hdr_"+suffix).c_str());
+            }
+            release(selected); release(target);
+        }
         capture_write(context); // Explicit user F11 only.
     }
 #endif
@@ -490,6 +687,7 @@ void stop_video_vsr()
     g_video_feature = nullptr;
     if (g_video_params) NVSDK_NGX_D3D11_DestroyParameters(g_video_params);
     g_video_params = nullptr; drop_video_textures();
-    release(g_video_vs); release(g_video_ps); release(g_video_raster);
+    release(g_video_vs); release(g_video_ps); release(g_video_raster); release(g_video_pack);
+    release(g_video_sdr_ps); release(g_video_encode);
 #endif
 }
