@@ -1,0 +1,6 @@
+0.1.0 - First pre-release
+- DLAA using the game's depth, motion vectors and temporal jitter.
+- DLSS Super Resolution with Quality, Balanced, Performance and Ultra Performance presets.
+- DLSS model selector, sharpness, optional extra jitter, texture mip bias while upscaling.
+- Lens distortion applied after DLSS and the game's sharpening skipped while upscaling.
+- Works alongside RenoDX HDR and REFramework.
