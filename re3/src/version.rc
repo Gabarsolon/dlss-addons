@@ -1,7 +1,7 @@
 #include <windows.h>
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION 0,1,1,0
+PRODUCTVERSION 0,1,1,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -12,9 +12,9 @@ BEGIN
     BLOCK "040904b0"
     BEGIN
       VALUE "FileDescription", "Resident Evil 3 DLAA and DLSS Super Resolution"
-      VALUE "FileVersion", "0.1.0.0"
+      VALUE "FileVersion", "0.1.1.0"
       VALUE "ProductName", "RE3 DLSS"
-      VALUE "ProductVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.1"
       VALUE "OriginalFilename", "re3dlaa.addon64"
     END
   END

@@ -5,6 +5,8 @@ namespace mip {
 struct Cache {
     std::mutex mutex;
     float bias = 0;                 // 0 leaves the game's samplers alone
+    int target = 0;                 // 0 both kinds, 1 anisotropic only, 2 repeating trilinear only
+    std::map<uint32_t, unsigned> kinds; // filter, address and anisotropy of every sampler bound
     std::unordered_map<ID3D11SamplerState *, ID3D11SamplerState *> replaced; // both referenced
     std::unordered_set<ID3D11SamplerState *> ours;
     std::map<float, unsigned> seen; // the game's own bias on material samplers
@@ -18,17 +20,17 @@ struct Cache {
         replaced.clear(); ours.clear();
     }
     void clear() { const std::lock_guard lock(mutex); clear_locked(); }
-    void set(float value) {
+    void set(float value, int which) {
         const std::lock_guard lock(mutex);
-        if (std::fabs(value - bias) < 0.001f) return;
-        clear_locked(); bias = value;
+        if (std::fabs(value - bias) < 0.001f && which == target) return;
+        clear_locked(); bias = value; target = which;
     }
     // Material textures: anisotropic, or trilinear that repeats. Not shadow or post samplers.
-    static bool material(const D3D11_SAMPLER_DESC &desc) {
+    bool material(const D3D11_SAMPLER_DESC &desc) const {
         const bool comparison = (desc.Filter & 0x180) != 0;
         const bool anisotropic = desc.Filter == D3D11_FILTER_ANISOTROPIC;
         const bool trilinear = desc.Filter == D3D11_FILTER_MIN_MAG_MIP_LINEAR && desc.AddressU != D3D11_TEXTURE_ADDRESS_CLAMP;
-        return !comparison && desc.MaxLOD > 0 && (anisotropic || trilinear);
+        return !comparison && desc.MaxLOD > 0 && ((anisotropic && target != 2) || (trilinear && target != 1));
     }
     void bound(ID3D11DeviceContext *ctx, UINT slot, UINT count, const reshade::api::sampler *samplers) {
         const std::lock_guard lock(mutex);
@@ -37,6 +39,7 @@ struct Cache {
             if (!original || ours.count(original)) continue;
             D3D11_SAMPLER_DESC desc;
             original->GetDesc(&desc);
+            ++kinds[(uint32_t(desc.Filter) << 16) | (uint32_t(desc.AddressU) << 8) | desc.MaxAnisotropy];
             if (!material(desc)) continue;
             ++seen[desc.MipLODBias];
             if (bias == 0) continue;

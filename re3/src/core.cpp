@@ -34,6 +34,7 @@ uint32_t g_event = 0;
 bool g_key_down = false;
 bool g_toggle_down = false;
 bool g_flip_jitter = false;
+bool g_keep_taa = false; // development: let the game's TAA run while upscaling
 bool g_remove_jitter = true;
 float g_sharpness = 0;
 unsigned g_model = 0;
@@ -61,6 +62,9 @@ const char *g_status = "waiting for the game's TAA pass (set Anti-Aliasing to TA
 struct Pending { ID3D11Buffer *staging; UINT size; uint32_t event; char stage; UINT slot; };
 std::vector<Pending> g_pending;
 std::unordered_set<uint64_t> g_seen_geometry;
+// Every graphics draw of the frame, by vertex and pixel shader: the capture lists only one per target set.
+struct DrawCount { unsigned draws = 0; unsigned long long instances = 0, vertices = 0; unsigned width = 0; };
+std::map<std::pair<uint32_t, uint32_t>, DrawCount> g_draw_counts;
 
 constexpr uint32_t kTaaShader = 0xddfad309;
 // Below 100% Image Quality: a bilinear copy of the finished frame to screen size, before the HUD.
@@ -187,6 +191,7 @@ dlss::Engine g_dlss;
 mip::Cache g_mip;
 bool g_mip_enabled = true;
 float g_mip_offset = -0.5f;
+int g_mip_target = 0;
 float g_render_ratio = 1.0f; // render width over screen width while DLSS upscales
 std::atomic<uint64_t> g_ratio_frame{0};
 
@@ -593,12 +598,13 @@ bool replace_taa(command_list *cmd)
 			{
 				// DLSS runs later, on the finished frame: pass this one through unfiltered.
 				dump_view(ctx, views[2], L"taa_in");
-				g_dlss.blit(ctx, views[2], target, color.Width, color.Height);
+				if (!g_keep_taa)
+					g_dlss.blit(ctx, views[2], target, color.Width, color.Height);
 				g_sr_prepared = frame();
 				g_dlss_frame = frame();
 				g_render_ratio = static_cast<float>(color.Width) / g_screen_width;
 				g_ratio_frame = frame();
-				result = true;
+				result = !g_keep_taa;
 			}
 			else if (g_dlss.ensure(ctx, color.Width, color.Height, g_model) &&
 				g_dlss.evaluate(ctx, g_dlss.color.resource, g_jitter, frame()))
@@ -662,6 +668,156 @@ bool replace_upscale(command_list *cmd)
 	return drawn;
 }
 
+#ifdef RE3_DEV
+// Pass dump (F12): while the second frame of a capture records, the outputs of every
+// pass wide enough to matter are saved as small images, one frame later than they are
+// written, so that two render scales can be compared pass by pass.
+bool g_dump_passes = false;
+bool g_dump_key_down = false;
+struct PendingDump { ID3D11Resource *resource; uint32_t event; uint32_t hash; char kind; UINT slot; };
+std::vector<PendingDump> g_dump_pending;
+
+float half_to_float(uint16_t h)
+{
+	const uint32_t sign = h >> 15, exponent = (h >> 10) & 31, mantissa = h & 1023;
+	float value;
+	if (exponent == 0) value = std::ldexp(static_cast<float>(mantissa), -24);
+	else if (exponent == 31) value = mantissa ? 0.0f : 65504.0f;
+	else value = std::ldexp(static_cast<float>(mantissa + 1024), static_cast<int>(exponent) - 25);
+	return sign ? -value : value;
+}
+
+float small_float(uint32_t bits, int mantissa_bits)
+{
+	const uint32_t exponent = bits >> mantissa_bits, mantissa = bits & ((1u << mantissa_bits) - 1);
+	if (exponent == 0) return std::ldexp(static_cast<float>(mantissa), -14 - mantissa_bits);
+	if (exponent == 31) return 65000.0f;
+	return std::ldexp(1.0f + static_cast<float>(mantissa) / static_cast<float>(1u << mantissa_bits), static_cast<int>(exponent) - 15);
+}
+
+UINT format_bytes(DXGI_FORMAT f)
+{
+	switch (f)
+	{
+	case DXGI_FORMAT_R16G16B16A16_FLOAT: case DXGI_FORMAT_R16G16B16A16_UNORM: case DXGI_FORMAT_R16G16B16A16_SNORM: return 8;
+	case DXGI_FORMAT_R10G10B10A2_UNORM: case DXGI_FORMAT_R11G11B10_FLOAT: case DXGI_FORMAT_R8G8B8A8_UNORM:
+	case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: case DXGI_FORMAT_R8G8B8A8_SNORM: case DXGI_FORMAT_R16G16_FLOAT:
+	case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R32_TYPELESS: return 4;
+	case DXGI_FORMAT_R16_FLOAT: case DXGI_FORMAT_R8G8_UNORM: return 2;
+	case DXGI_FORMAT_R8_UNORM: return 1;
+	default: return 0;
+	}
+}
+
+bool single_channel(DXGI_FORMAT f)
+{
+	return f == DXGI_FORMAT_R32_FLOAT || f == DXGI_FORMAT_R32_TYPELESS || f == DXGI_FORMAT_R16_FLOAT || f == DXGI_FORMAT_R8_UNORM;
+}
+
+// Display value 0..1 of one pixel. HDR colour is tone mapped with a fixed curve, the rest is shown as is.
+void pixel_rgb(DXGI_FORMAT f, const uint8_t *row, UINT x, float rgb[3])
+{
+	const uint8_t *p = row + size_t(x) * format_bytes(f);
+	float v[3] = {};
+	bool hdr = false;
+	switch (f)
+	{
+	case DXGI_FORMAT_R16G16B16A16_FLOAT: for (int i = 0; i < 3; ++i) v[i] = half_to_float(reinterpret_cast<const uint16_t *>(p)[i]); hdr = true; break;
+	case DXGI_FORMAT_R16G16B16A16_UNORM: for (int i = 0; i < 3; ++i) v[i] = reinterpret_cast<const uint16_t *>(p)[i] / 65535.0f; break;
+	case DXGI_FORMAT_R16G16B16A16_SNORM: for (int i = 0; i < 3; ++i) v[i] = std::fabs(reinterpret_cast<const int16_t *>(p)[i] / 32767.0f); break;
+	case DXGI_FORMAT_R10G10B10A2_UNORM:
+	{
+		const uint32_t bits = *reinterpret_cast<const uint32_t *>(p);
+		v[0] = (bits & 1023) / 1023.0f; v[1] = ((bits >> 10) & 1023) / 1023.0f; v[2] = ((bits >> 20) & 1023) / 1023.0f;
+		break;
+	}
+	case DXGI_FORMAT_R11G11B10_FLOAT:
+	{
+		const uint32_t bits = *reinterpret_cast<const uint32_t *>(p);
+		v[0] = small_float(bits & 2047, 6); v[1] = small_float((bits >> 11) & 2047, 6); v[2] = small_float(bits >> 22, 5);
+		hdr = true;
+		break;
+	}
+	case DXGI_FORMAT_R8G8B8A8_UNORM: case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB: for (int i = 0; i < 3; ++i) v[i] = p[i] / 255.0f; break;
+	case DXGI_FORMAT_R8G8B8A8_SNORM: for (int i = 0; i < 3; ++i) v[i] = std::fabs(static_cast<int8_t>(p[i]) / 127.0f); break;
+	case DXGI_FORMAT_R16G16_FLOAT: for (int i = 0; i < 2; ++i) v[i] = std::fabs(half_to_float(reinterpret_cast<const uint16_t *>(p)[i])); break;
+	case DXGI_FORMAT_R32_FLOAT: case DXGI_FORMAT_R32_TYPELESS: v[0] = v[1] = v[2] = *reinterpret_cast<const float *>(p); break;
+	case DXGI_FORMAT_R16_FLOAT: v[0] = v[1] = v[2] = half_to_float(*reinterpret_cast<const uint16_t *>(p)); break;
+	case DXGI_FORMAT_R8G8_UNORM: v[0] = p[0] / 255.0f; v[1] = p[1] / 255.0f; break;
+	case DXGI_FORMAT_R8_UNORM: v[0] = v[1] = v[2] = p[0] / 255.0f; break;
+	default: break;
+	}
+	for (int i = 0; i < 3; ++i)
+	{
+		float c = std::isfinite(v[i]) ? v[i] : 0.0f;
+		if (hdr) { c = (std::max)(c, 0.0f) * 2.0f; c = c / (1.0f + c); c = std::pow(c, 1.0f / 2.2f); }
+		rgb[i] = std::clamp(c, 0.0f, 1.0f);
+	}
+}
+
+void write_pass_image(ID3D11DeviceContext *ctx, const PendingDump &d)
+{
+	ID3D11Texture2D *texture = nullptr;
+	if (FAILED(d.resource->QueryInterface(&texture)))
+		return;
+	D3D11_TEXTURE2D_DESC desc;
+	texture->GetDesc(&desc);
+	release(texture);
+	if (desc.SampleDesc.Count > 1 || desc.Width < 400 || format_bytes(desc.Format) == 0)
+		return;
+	std::vector<uint8_t> bytes;
+	UINT pitch = 0;
+	if (!read_back(ctx, d.resource, bytes, pitch))
+		return;
+	const bool gray = single_channel(desc.Format);
+	const UINT step = (desc.Width + 1279) / 1280, width = desc.Width / step, height = desc.Height / step;
+	std::vector<uint8_t> out(size_t(width) * height * (gray ? 1 : 3));
+	for (UINT y = 0; y < height; ++y)
+		for (UINT x = 0; x < width; ++x)
+		{
+			float rgb[3];
+			pixel_rgb(desc.Format, bytes.data() + size_t(y * step) * pitch, x * step, rgb);
+			uint8_t *dst = out.data() + (size_t(y) * width + x) * (gray ? 1 : 3);
+			for (int i = 0; i < (gray ? 1 : 3); ++i)
+				dst[i] = static_cast<uint8_t>(rgb[i] * 255.0f + 0.5f);
+		}
+	wchar_t name[96];
+	swprintf_s(name, L"\\pass_%04d_e%04u_%c_%08x_s%u_w%u.%s", g_index - 1, d.event, d.kind, d.hash, d.slot, desc.Width, gray ? L"pgm" : L"ppm");
+	if (FILE *f = _wfopen((g_dir + name).c_str(), L"wb"))
+	{
+		fprintf(f, "%s\n%u %u\n255\n", gray ? "P5" : "P6", width, height);
+		fwrite(out.data(), 1, out.size(), f);
+		fclose(f);
+	}
+	fprintf(g_log, "PASSIMG event=%u kind=%c slot=%u hash=%08x size=%ux%u fmt=%d\n", d.event, d.kind, d.slot, d.hash,
+		desc.Width, desc.Height, static_cast<int>(desc.Format));
+}
+
+void flush_pass_dumps(ID3D11DeviceContext *ctx)
+{
+	for (PendingDump &d : g_dump_pending)
+	{
+		if (g_dump_passes && g_frames_left == 2 && ctx != nullptr && ctx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+			write_pass_image(ctx, d);
+		d.resource->Release();
+	}
+	g_dump_pending.clear();
+}
+
+void queue_pass_output(ID3D11View *view, uint32_t hash, char kind, UINT slot)
+{
+	if (!g_dump_passes || g_frames_left != 2 || view == nullptr || g_dump_pending.size() > 6)
+		return;
+	ID3D11Resource *resource = nullptr;
+	view->GetResource(&resource);
+	if (resource != nullptr)
+		g_dump_pending.push_back({ resource, g_event, hash, kind, slot });
+}
+#else
+inline void flush_pass_dumps(ID3D11DeviceContext *) {}
+inline void queue_pass_output(ID3D11View *, uint32_t, char, UINT) {}
+#endif
+
 void record_graphics(command_list *cmd, uint32_t vertices, uint32_t instances)
 {
 	const std::lock_guard lock(g_mutex);
@@ -670,11 +826,20 @@ void record_graphics(command_list *cmd, uint32_t vertices, uint32_t instances)
 	++g_event;
 
 	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
+	flush_pass_dumps(ctx);
 	const bool fullscreen = vertices <= 6 && instances <= 1;
 
 	ID3D11RenderTargetView *rtvs[8] = {};
 	ID3D11DepthStencilView *dsv = nullptr;
 	ctx->OMGetRenderTargets(8, rtvs, &dsv);
+	{
+		ID3D11PixelShader *shader = nullptr;
+		ctx->PSGetShader(&shader, nullptr, nullptr);
+		for (UINT i = 0; i < 2; ++i)
+			queue_pass_output(rtvs[i], hash_of(shader), 'g', i);
+		if (shader != nullptr)
+			shader->Release();
+	}
 	ID3D11VertexShader *vs = nullptr;
 	ID3D11PixelShader *ps = nullptr;
 	ctx->VSGetShader(&vs, nullptr, nullptr);
@@ -687,6 +852,19 @@ void record_graphics(command_list *cmd, uint32_t vertices, uint32_t instances)
 	if (rtvs[3] != nullptr)
 		key = key * 1099511628211ull ^ hash_of(ps);
 
+	{
+		DrawCount &count = g_draw_counts[{ hash_of(vs), hash_of(ps) }];
+		++count.draws;
+		count.instances += instances;
+		count.vertices += vertices;
+		if (count.width == 0)
+		{
+			D3D11_VIEWPORT first = {};
+			UINT first_count = 1;
+			ctx->RSGetViewports(&first_count, &first);
+			count.width = static_cast<unsigned>(first.Width);
+		}
+	}
 	if (fullscreen || g_seen_geometry.insert(key).second)
 	{
 		D3D11_VIEWPORT vp = {};
@@ -761,9 +939,11 @@ void record_compute(command_list *cmd, uint32_t x, uint32_t y, uint32_t z, const
 	++g_event;
 
 	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
+	flush_pass_dumps(ctx);
 	ID3D11ComputeShader *cs = nullptr;
 	ctx->CSGetShader(&cs, nullptr, nullptr);
-	fprintf(g_log, "[%u] %s ctx=%p groups=%ux%ux%u cs=%08x\n", g_event, kind, ctx, x, y, z, hash_of(cs));
+	const uint32_t cs_hash = hash_of(cs);
+	fprintf(g_log, "[%u] %s ctx=%p groups=%ux%ux%u cs=%08x\n", g_event, kind, ctx, x, y, z, cs_hash);
 	if (cs != nullptr)
 		cs->Release();
 
@@ -782,6 +962,8 @@ void record_compute(command_list *cmd, uint32_t x, uint32_t y, uint32_t z, const
 		if (uavs[i] != nullptr)
 		{
 			log_view("u", i, uavs[i]);
+			if (i < 2)
+				queue_pass_output(uavs[i], cs_hash, 'c', i);
 			uavs[i]->Release();
 		}
 
@@ -833,6 +1015,10 @@ void finish(ID3D11Device *dev)
 	g_pending.clear();
 	if (immediate != nullptr)
 		immediate->Release();
+#ifdef RE3_DEV
+	flush_pass_dumps(nullptr); // releases what is still queued
+	g_dump_passes = false;
+#endif
 	if (g_log != nullptr)
 		fclose(g_log);
 	g_log = nullptr;
@@ -843,10 +1029,80 @@ void present(effect_runtime *runtime)
 {
 	#ifdef RE3_DEV
 	const bool down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+	const bool dump_down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
+	const bool dump_pressed = g_host.settings->hotkeys && dump_down && !g_dump_key_down;
+	g_dump_key_down = dump_down;
 #else
 	const bool down = false; // capture is a development tool
+	const bool dump_pressed = false;
 #endif
-	const bool pressed = g_host.settings->hotkeys && down && !g_key_down;
+	bool seq_trigger = false;
+#ifdef RE3_DEV
+	// F10: Performance dump, then DLAA dump, then the previous scale again. The player stands still.
+	{
+		static bool f10_down = false;
+		const bool f10 = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
+		const bool f10_pressed = g_host.settings->hotkeys && f10 && !f10_down;
+		f10_down = f10;
+		static int step = 0, saved_scale = 0;
+		static unsigned started = 0;
+		const bool idle = g_log == nullptr;
+		if (step == 0 && f10_pressed && idle)
+		{
+			saved_scale = g_scale; g_scale = 4; step = 1; started = g_scale_frames;
+		}
+		else if ((step == 1 || step == 3) && g_scale_frames - started > 240 && idle)
+		{
+			seq_trigger = true; ++step;
+		}
+		else if (step == 2 && idle && g_scale_frames - started > 250)
+		{
+			g_scale = 1; step = 3; started = g_scale_frames;
+		}
+		else if (step == 4 && idle && g_scale_frames - started > 250)
+		{
+			g_scale = saved_scale; step = 0;
+		}
+		if (seq_trigger)
+			started = g_scale_frames;
+	}
+#endif
+#ifdef RE3_DEV
+	// F8: automated scale test. DLAA, Performance, Ultra Performance, DLAA again, 25 s each, then the
+	// previous scale and a beep. A development probe script can record the game's state meanwhile.
+	{
+		static bool f8_down = false;
+		const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+		const bool f8_pressed = g_host.settings->hotkeys && f8 && !f8_down;
+		f8_down = f8;
+		static int step = -1, saved_scale = 0;
+		static ULONGLONG until = 0;
+		const int plan[] = { 1, 4, 5, 1 };
+		const ULONGLONG now = GetTickCount64();
+		if (step < 0 && f8_pressed)
+		{
+			saved_scale = g_scale;
+			step = 0;
+			g_scale = plan[0];
+			until = now + 25000;
+		}
+		else if (step >= 0 && now >= until)
+		{
+			if (++step < 4)
+			{
+				g_scale = plan[step];
+				until = now + 25000;
+			}
+			else
+			{
+				g_scale = saved_scale;
+				step = -1;
+				CloseHandle(CreateThread(nullptr, 0, [](LPVOID) -> DWORD { Beep(880, 250); Beep(1175, 250); Beep(1568, 500); return 0; }, nullptr, 0, nullptr));
+			}
+		}
+	}
+#endif
+	const bool pressed = (g_host.settings->hotkeys && down && !g_key_down) || dump_pressed || seq_trigger;
 	g_key_down = down;
 
 	const bool toggle = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
@@ -859,7 +1115,7 @@ void present(effect_runtime *runtime)
 	// Bias only while Super Resolution runs; DLAA keeps the game's samplers.
 	const bool upscaling = g_host.settings->enabled && g_mip_enabled && g_render_ratio < 1.0f &&
 		g_ratio_frame.load() != 0 && frame() - g_ratio_frame.load() < 30;
-	g_mip.set(upscaling ? std::log2(g_render_ratio) + g_mip_offset : 0.0f);
+	g_mip.set(upscaling ? std::log2(g_render_ratio) + g_mip_offset : 0.0f, g_mip_target);
 #ifdef RE3_DEV
 	if (g_scale_frames % 300 == 299)
 	{
@@ -868,8 +1124,18 @@ void present(effect_runtime *runtime)
 		for (const auto &entry : g_mip.seen)
 			values += " " + std::to_string(entry.first) + "x" + std::to_string(entry.second);
 		log("mip: applied %.2f, swaps=%llu, game bias on material samplers:%s", g_mip.bias,
-			static_cast<unsigned long long>(g_mip.swaps), values.empty() ? " none seen" : values.c_str());
+			static_cast<unsigned long long>(g_mip.swaps),
+			values.empty() ? " none seen" : values.c_str());
 		g_mip.seen.clear();
+		std::string kinds;
+		for (const auto &entry : g_mip.kinds)
+		{
+			char text[64];
+			snprintf(text, sizeof(text), " [filter=0x%x address=%u aniso=%u]x%u", entry.first >> 16, (entry.first >> 8) & 255, entry.first & 255, entry.second);
+			kinds += text;
+		}
+		log("samplers:%s", kinds.c_str());
+		g_mip.kinds.clear();
 	}
 #endif
 	if (++g_scale_frames % 30 == 0)
@@ -889,8 +1155,20 @@ void present(effect_runtime *runtime)
 #endif
 	if (g_log != nullptr)
 	{
+#ifdef RE3_DEV
+		{
+			ID3D11DeviceContext *immediate = nullptr;
+			reinterpret_cast<ID3D11Device *>(runtime->get_device()->get_native())->GetImmediateContext(&immediate);
+			flush_pass_dumps(immediate);
+			immediate->Release();
+		}
+#endif
 		if (--g_frames_left > 0)
 		{
+			for (const auto &entry : g_draw_counts)
+				fprintf(g_log, "DRAWS vs=%08x ps=%08x draws=%u instances=%llu vertices=%llu width=%u\n", entry.first.first,
+					entry.first.second, entry.second.draws, entry.second.instances, entry.second.vertices, entry.second.width);
+			g_draw_counts.clear();
 			fprintf(g_log, "=== PRESENT ===\n");
 			g_seen_geometry.clear();
 			return;
@@ -918,8 +1196,12 @@ void present(effect_runtime *runtime)
 			fprintf(g_log, "BACKBUFFER res=%p %ux%u\n", reinterpret_cast<void *>(back.handle), desc.texture.width, desc.texture.height);
 		}
 		g_frames_left = 3;
+#ifdef RE3_DEV
+		g_dump_passes = dump_pressed || seq_trigger;
+#endif
 		g_event = 0;
 		g_seen_geometry.clear();
+		g_draw_counts.clear();
 	}
 }
 
@@ -969,6 +1251,8 @@ void overlay(effect_runtime *)
 		ImGui::SliderFloat("Extra mip bias", &g_mip_offset, -1.5f, 0.5f, "%.2f");
 		if (ImGui::IsItemDeactivatedAfterEdit())
 			WritePrivateProfileStringW(L"DLAA", L"MipBiasOffset", std::to_wstring(g_mip_offset).c_str(), g_ini.c_str());
+		if (ImGui::Combo("Mip bias applies to", &g_mip_target, "All material samplers\0Anisotropic only\0Repeating trilinear only\0"))
+			WritePrivateProfileStringW(L"DLAA", L"MipBiasTarget", std::to_wstring(g_mip_target).c_str(), g_ini.c_str());
 		ImGui::Text("Applied now: %.2f", g_mip.bias);
 	}
 	if (ImGui::Checkbox("Apply lens distortion after DLSS", &g_fix_distortion))
@@ -993,6 +1277,7 @@ void overlay(effect_runtime *)
 	ImGui::Separator();
 	ImGui::TextUnformatted("Development checks (not saved)");
 	ImGui::Checkbox("Flip jitter sign", &g_flip_jitter);
+	ImGui::Checkbox("Keep game TAA before SR", &g_keep_taa);
 	ImGui::Checkbox("Remove jitter from motion", &g_remove_jitter);
 	ImGui::Text("F11 captures three frames. Done this core: %u", g_completed);
 #endif
@@ -1025,6 +1310,7 @@ bool start(const re3::Host *host)
 	g_mip_offset = std::clamp(static_cast<float>(_wtof(offset)), -1.5f, 0.5f);
 	g_fix_distortion = GetPrivateProfileIntW(L"DLAA", L"FixDistortion", 1, g_ini.c_str()) != 0;
 	g_skip_sharpening = GetPrivateProfileIntW(L"DLAA", L"SkipSharpening", 1, g_ini.c_str()) != 0;
+	g_mip_target = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"DLAA", L"MipBiasTarget", 0, g_ini.c_str())), 0, 2);
 	log("Core started");
 	return true;
 }
@@ -1045,10 +1331,12 @@ const re3::Core g_api = { re3::kVersion, sizeof(re3::Core), start, stop, destroy
 
 }
 
-#ifndef RE3_SINGLE
-__declspec(dllexport)
+#ifdef RE3_SINGLE
+#define RE3_EXPORT // the loader calls it directly
+#else
+#define RE3_EXPORT __declspec(dllexport)
 #endif
-extern "C" const re3::Core *re3_get_core_api(uint32_t version, uint32_t size)
+extern "C" RE3_EXPORT const re3::Core *re3_get_core_api(uint32_t version, uint32_t size)
 {
 	return version == re3::kVersion && size == sizeof(re3::Core) ? &g_api : nullptr;
 }

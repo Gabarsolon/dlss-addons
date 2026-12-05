@@ -1,6 +1,6 @@
 # Resident Evil 3 (2020) DLAA, DX11 non-RT
 
-**Pre-release 0.1.0.** DLAA and Super Resolution at Performance have been played
+**Pre-release 0.1.1.** DLAA and Super Resolution at Performance have been played
 briefly on one PC. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what is not
 confirmed, and [INSTALL.txt](INSTALL.txt) to install.
 
@@ -56,6 +56,13 @@ and wrapping trilinear pixel samplers, and the game's jitter is only about +-0.2
 the jitter given to DLSS stay matched. It applies only while DLSS runs.
 Opaque geometry is not visible to ReShade draw events, so a viewport offset
 would not work. It reaches the renderer (measured); its visible gain is small.
+
+## Known game limitation
+
+At a lower render resolution the game itself draws some things less (parts of
+fire and smoke, distant figures, small contact shadows), also with the add-on
+off and at a native 1280x720 output. DLAA is not affected; Quality and Balanced
+keep more than Performance. The investigation is in [docs/re3.md](../docs/re3.md).
 
 ## Development build
 

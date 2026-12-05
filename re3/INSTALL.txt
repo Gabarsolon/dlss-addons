@@ -1,4 +1,4 @@
-Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.0 (pre-release)
+Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.1 (pre-release)
 For the Steam "dx11_non-rt" branch running in DirectX 11 only.
 
 Requirements
@@ -29,6 +29,13 @@ FidelityFX CAS off. While upscaling, the add-on skips the sharpening pass, so
 RenoDX's sharpening slider only acts with DLAA; use this add-on's Sharpness.
 Film grain is applied before DLSS while upscaling; set it to 0 if the picture
 looks noisy.
+
+Known game limitation
+At a lower render resolution the game itself draws some things less: parts of
+fire and smoke, distant figures and small contact shadows can be missing, and
+they fade in about a second after the scale is raised. This happens with the
+add-on off too, so it is not DLSS. DLAA is not affected; Quality and Balanced
+keep more than Performance.
 
 Troubleshooting
 "waiting for the game's TAA pass": set Anti-Aliasing to TAA.
