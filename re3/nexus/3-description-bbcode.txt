@@ -1,0 +1,63 @@
+Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade add-on, using the game's own depth, motion vectors and temporal jitter.
+
+[b]Only for the Steam dx11_non-rt branch running in DirectX 11.[/b] The current DirectX 12 / ray tracing version is not supported.
+
+This is a [b]pre-release[/b]. It has been played briefly on one PC.
+
+[size=4][b]Features[/b][/size]
+[list]
+[*][b]DLAA[/b] at native resolution.
+[*][b]DLSS Super Resolution[/b] with Quality 67%, Balanced 58%, Performance 50% and Ultra Performance 33% presets, or the game's own Image Quality setting.
+[*]DLSS model selector (Default, E, F, J, K, L, M). DLSS may ignore the older ones.
+[*]Sharpness slider.
+[*]Optional extra jitter, off by default, with a strength slider.
+[*]Texture mip bias while upscaling, so fences and fine textures keep their detail.
+[*]Lens distortion is applied after DLSS, and the game's sharpening pass is skipped while upscaling.
+[*]Works alongside the RenoDX HDR add-on and REFramework.
+[/list]
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]NVIDIA RTX graphics card and a current driver.
+[*][url=https://reshade.me]ReShade[/url] [b]with full add-on support[/b]. Tested with 6.8.0.
+[*][b]nvngx_dlss.dll[/b], from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA's DLSS repository[/url]. Not included.
+[*]Microsoft Visual C++ Redistributable, x64.
+[*]REFramework for the dx11_non-rt branch, only for the render scale presets.
+[/list]
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Close the game. Install ReShade with full add-on support for re3.exe (Direct3D 10/11/12).
+[*]Extract the ZIP into the folder with re3.exe, keeping the folders.
+[*]Put nvngx_dlss.dll in the same folder as re3.exe.
+[*]Remove or disable other DLSS or FSR mods for this game, including their REFramework scripts.
+[*]In the game's graphics options set Anti-Aliasing to [b]TAA[/b].
+[*]Open ReShade (Home), Add-ons, [b]RE3 DLSS[/b], and choose a Render scale.
+[/list]
+F9 switches DLSS off and on. [b]Enable hotkeys[/b] at the bottom of the panel disables F9. Settings are saved in re3dlaa.ini.
+
+[size=4][b]With RenoDX HDR[/b][/size]
+Keep the game's FidelityFX CAS off. While upscaling, RenoDX's sharpening slider has no effect; use this add-on's Sharpness. Film grain is applied before DLSS while upscaling, so set it to 0 if the picture looks noisy.
+
+[size=4][b]Tested and limitations[/b][/size]
+[list]
+[*]Tested on one RTX 5060 Laptop PC at 2560x1440: DLAA with RenoDX loaded, and Super Resolution at Performance with the game's Lens Distortion off.
+[*]Not yet confirmed in play: Lens Distortion on, the sharpening skip, Quality and Balanced, long sessions, cutscenes, menus, motion of moving objects, other GPUs and resolutions.
+[*]The published single-file build has not been played yet; testing used the development build.
+[*]In Super Resolution the other post effects still run at render resolution before DLSS.
+[*][b]Known game limitation:[/b] at a lower render resolution the game itself draws some things less: parts of fire and smoke effects, distant figures and small contact shadows can be missing or fade in about a second after you raise the scale. This happens with this add-on switched off and at a native 1280x720 output too, so it comes from the game's renderer, not from DLSS. DLAA is not affected; Quality and Balanced keep more than Performance. I found no game setting that changes it (details in the GitHub docs).
+[/list]
+
+[size=4][b]Troubleshooting[/b][/size]
+"waiting for the game's TAA pass": set Anti-Aliasing to TAA.
+"The REFramework script is not answering": check reframework\autorun\re3dlaa.lua, then use Reset scripts in REFramework.
+For reports include [b]re3dlaa.log[/b], ReShade.log, your GPU, driver and settings.
+
+[size=4][b]Uninstall[/b][/size]
+Close the game and delete re3dlaa.addon64, re3dlaa.ini, re3dlaa.log and reframework\autorun\re3dlaa.lua.
+
+[size=4][b]Source and credits[/b][/size]
+[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.1.1]GitHub release[/url].
+This software contains source code provided by NVIDIA Corporation.
+Not affiliated with Capcom or NVIDIA. Play offline.

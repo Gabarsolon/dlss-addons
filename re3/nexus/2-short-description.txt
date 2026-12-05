@@ -1,0 +1,1 @@
+DLAA and DLSS Super Resolution for the DX11 non-RT version, as a ReShade add-on. Works alongside RenoDX HDR and REFramework. Pre-release.

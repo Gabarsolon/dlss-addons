@@ -1,0 +1,11 @@
+0.1.1 - Mip bias choice and documented game limitation
+- New: Mip bias applies to (all material samplers, anisotropic only, or repeating trilinear only).
+- Documented: at lower render resolutions the game itself draws some effects and shadows less (also with this add-on off).
+- Internal: release build keeps all development tools out.
+
+0.1.0 - First pre-release
+- DLAA using the game's depth, motion vectors and temporal jitter.
+- DLSS Super Resolution with Quality, Balanced, Performance and Ultra Performance presets.
+- DLSS model selector, sharpness, optional extra jitter, texture mip bias while upscaling.
+- Lens distortion applied after DLSS and the game's sharpening skipped while upscaling.
+- Works alongside RenoDX HDR and REFramework.
