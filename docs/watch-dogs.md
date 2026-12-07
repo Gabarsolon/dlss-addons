@@ -34,6 +34,14 @@ disabled, so re-enabling does not treat a held key as a fresh press.
 | Depth of field downsample / composite | `fc0ef966` / `e5da6ffc` |
 | RenoDX's output shader | `dbb1e269` |
 
+A player reported profiler wires visible through geometry with DLAA only
+(2026-12-07), reproduced with both DLLs. Cause: on the late path (upscaling or
+Windy City II) the HUD is redirected with the add-on's own, empty depth buffer,
+and the game draws depth-tested world primitives among the HUD (`4c4041ec` with
+Windy City II). The HUD target now keeps the game's depth at native size, and
+gets the scene depth scaled up when upscaling. The user confirmed the fix in game
+with the development build, in both DLAA and super resolution.
+
 ## The render scale lever
 
 The hard part. Findings, in the order they came:
@@ -51,6 +59,13 @@ The hard part. Findings, in the order they came:
    No patch needed.
 5. Live change: write that float into the running game's config object after
    checking it. Memory layout belongs to one build.
+   Known to work: `Disrupt_b64.dll` linked 2019-05-06 (31,762,280 bytes). A player
+   reporting "Render scale settings not found" has one linked 2014-10-08
+   (45,637,848 bytes, validly signed). Both files are packed, with no code or data
+   sections on disk, so addresses for another build cannot be read from the DLL.
+   The 2014 DLL started with the 2019 game files, and its addresses were read from
+   the running game (config global `+0x3a5c3d8`, vtable `+0x2ddcb30`, same factor
+   offset `+0x5c`). The add-on tries both builds.
 6. The engine keeps its own copy of the saved factor, so a preset chosen in the add-on
    was not remembered. The add-on now saves it in the ReShade settings and
    re-applies it at the first scene.
