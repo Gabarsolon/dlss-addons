@@ -1,4 +1,7 @@
-Watch Dogs DLSS 1.2.3
+Watch Dogs DLSS 1.2.4
+
+New: profiler wires no longer show through walls and characters, and the quality
+presets work with an older game DLL that reported "Render scale setting not found".
 
 Requires an NVIDIA RTX GPU, ReShade with full add-on support, and nvngx_dlss.dll
 from NVIDIA/DLSS. Those dependencies and game files are not included.

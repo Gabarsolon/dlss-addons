@@ -96,7 +96,13 @@ constexpr uint32_t kGridGradientFlag = 4;      // world grid drawn over the scen
 constexpr UINT kUiConstants = 21;              // registers of the HUD's constant buffer
 
 // Engine render scale: config object found through a global of Disrupt_b64.dll.
-constexpr uintptr_t kConfigGlobal = 0x3b5c8b0, kConfigVtable = 0x2e68f80, kConfigFactor = 0x5c;
+// Addresses belong to one build of that DLL; the vtable check tells them apart.
+struct ConfigBuild { uintptr_t global, vtable; };
+constexpr ConfigBuild kConfigBuilds[] = {
+	{ 0x3b5c8b0, 0x2e68f80 }, // linked 2019-05-06
+	{ 0x3a5c3d8, 0x2ddcb30 }, // linked 2014-10-08
+};
+constexpr uintptr_t kConfigFactor = 0x5c;
 constexpr int kQualities = 5;
 const float kQualityFactors[] = { 1.0f, 1.5f, 1.724f, 2.0f, 3.0f };
 const char *const kQualityNames[] = { "DLAA (100%)", "Quality (67%)", "Balanced (58%)", "Performance (50%)", "Ultra Performance (33%)" };
@@ -202,6 +208,9 @@ struct BlurHistory
 BlurHistory g_dof_history, g_bloom_history;
 Texture g_depth_copy;
 ID3D11ComputeShader *g_depth_shader = nullptr;
+ID3D11VertexShader *g_ui_depth_vs = nullptr;
+ID3D11PixelShader *g_ui_depth_ps = nullptr;
+ID3D11DepthStencilState *g_ui_depth_state = nullptr;
 std::unordered_map<uint64_t, uint32_t> g_depth_slots; // shader -> texture slots named after depth
 struct Swapped { bool compute; UINT slot; ID3D11ShaderResourceView *original; };
 std::vector<Swapped> g_swapped;
@@ -611,6 +620,43 @@ bool create_shader(const char *source, size_t size, ID3D11ComputeShader **shader
 	return SUCCEEDED(hr);
 }
 
+// World markers are drawn among the HUD and depth tested. When upscaling they need
+// the scene depth at screen size: one triangle writes it into the HUD's depth buffer.
+const char kUiDepthSource[] = R"(
+Texture2D<float> Depth : register(t0);
+void vs(uint id : SV_VertexID, out float4 position : SV_Position, out float2 uv : TEXCOORD)
+{
+	uv = float2((id << 1) & 2, id & 2);
+	position = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float ps(float4 position : SV_Position, float2 uv : TEXCOORD) : SV_Depth
+{
+	uint2 size;
+	Depth.GetDimensions(size.x, size.y);
+	return Depth.Load(int3(min(uint2(uv * size), size - 1), 0));
+}
+)";
+
+bool create_ui_depth_pass()
+{
+	ID3DBlob *vs = nullptr, *ps = nullptr;
+	const size_t size = sizeof(kUiDepthSource) - 1;
+	bool ok = SUCCEEDED(D3DCompile(kUiDepthSource, size, nullptr, nullptr, nullptr, "vs", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs, nullptr)) &&
+		SUCCEEDED(D3DCompile(kUiDepthSource, size, nullptr, nullptr, nullptr, "ps", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps, nullptr)) &&
+		SUCCEEDED(g_device->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &g_ui_depth_vs)) &&
+		SUCCEEDED(g_device->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_ui_depth_ps));
+	D3D11_DEPTH_STENCIL_DESC desc = {};
+	desc.DepthEnable = TRUE;
+	desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+	desc.DepthFunc = D3D11_COMPARISON_ALWAYS;
+	ok = ok && SUCCEEDED(g_device->CreateDepthStencilState(&desc, &g_ui_depth_state));
+	release(vs);
+	release(ps);
+	if (!ok)
+		log_line("HUD depth pass setup failed");
+	return ok;
+}
+
 bool create_texture(Texture &texture, DXGI_FORMAT format, UINT width, UINT height)
 {
 	release(texture);
@@ -747,6 +793,7 @@ bool init()
 		create_shader(kEncodeSource, sizeof(kEncodeSource) - 1, &g_encode_shader) &&
 		create_shader(kDisplayExposureSource, sizeof(kDisplayExposureSource) - 1, &g_display_exposure_shader) &&
 		create_shader(kDepthSource, sizeof(kDepthSource) - 1, &g_depth_shader) &&
+		create_ui_depth_pass() &&
 		create_shader(kDofStableSource, sizeof(kDofStableSource) - 1, &g_dof_shader) &&
 		create_shader(kMaskSource, sizeof(kMaskSource) - 1, &g_mask_shader) && create_mask_buffers() &&
 		create_shader(kStretchSource, sizeof(kStretchSource) - 1, &g_stretch_shader) &&
@@ -1138,6 +1185,19 @@ void compose(ID3D11DeviceContext *context, ID3D11Resource *source)
 			}
 			context1->CopyResource(g_ui, g_high_color.resource);
 			context1->ClearDepthStencilView(g_ui_dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
+			if (dlss && (g_out_width != g_width || g_out_height != g_height))
+			{
+				const D3D11_VIEWPORT full = { 0, 0, static_cast<float>(g_out_width), static_cast<float>(g_out_height), 0, 1 };
+				context1->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+				context1->VSSetShader(g_ui_depth_vs, nullptr, 0);
+				context1->PSSetShader(g_ui_depth_ps, nullptr, 0);
+				context1->PSSetShaderResources(0, 1, &g_depth.srv);
+				context1->RSSetViewports(1, &full);
+				context1->OMSetDepthStencilState(g_ui_depth_state, 0);
+				context1->OMSetRenderTargets(0, nullptr, g_ui_dsv);
+				context1->Draw(3, 0);
+				context1->ClearState();
+			}
 			g_ui_source = source;
 			g_composed = true;
 			g_ui_viewport = {};
@@ -1168,7 +1228,9 @@ void redirect_ui(ID3D11DeviceContext *context)
 	{
 		D3D11_RENDER_TARGET_VIEW_DESC desc;
 		rtv->GetDesc(&desc);
-		context->OMSetRenderTargets(1, &g_ui_rtv[is_srgb(desc.Format)], dsv != nullptr ? g_ui_dsv : nullptr);
+		// At native size the game's own depth still fits and holds the scene.
+		const bool native = g_out_width == g_width && g_out_height == g_height;
+		context->OMSetRenderTargets(1, &g_ui_rtv[is_srgb(desc.Format)], dsv != nullptr && !native ? g_ui_dsv : dsv);
 		ours = true;
 	}
 
@@ -1318,13 +1380,16 @@ float *render_factor()
 		SIZE_T got = 0;
 		return ReadProcessMemory(GetCurrentProcess(), address, value, size, &got) && got == size;
 	};
-	uint8_t *holder = nullptr, *config = nullptr, *vtable = nullptr;
-	float value = 0.0f;
-	if (!read(base + kConfigGlobal, &holder, sizeof(holder)) || !read(holder, &config, sizeof(config)) ||
-		!read(config, &vtable, sizeof(vtable)) || vtable != base + kConfigVtable ||
-		!read(config + kConfigFactor, &value, sizeof(value)) || !(value >= 0.1f && value <= 4.0f))
-		return nullptr;
-	return reinterpret_cast<float *>(config + kConfigFactor);
+	for (const ConfigBuild &build : kConfigBuilds)
+	{
+		uint8_t *holder = nullptr, *config = nullptr, *vtable = nullptr;
+		float value = 0.0f;
+		if (read(base + build.global, &holder, sizeof(holder)) && read(holder, &config, sizeof(config)) &&
+			read(config, &vtable, sizeof(vtable)) && vtable == base + build.vtable &&
+			read(config + kConfigFactor, &value, sizeof(value)) && value >= 0.1f && value <= 4.0f)
+			return reinterpret_cast<float *>(config + kConfigFactor);
+	}
+	return nullptr;
 }
 
 void release_bias(ID3D11DeviceContext *context);
@@ -2075,6 +2140,22 @@ void trace_draw(ID3D11DeviceContext *context, uint32_t hash, uint32_t vertex_has
 	};
 	describe("rt0", rtv);
 	describe("t0", srv);
+	ID3D11DepthStencilView *dsv = nullptr;
+	context->OMGetRenderTargets(0, nullptr, &dsv);
+	describe("dsv", dsv);
+	ID3D11DepthStencilState *depth_state = nullptr;
+	UINT reference = 0;
+	context->OMGetDepthStencilState(&depth_state, &reference);
+	D3D11_DEPTH_STENCIL_DESC depth = {};
+	depth.DepthEnable = TRUE;
+	depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+	depth.DepthFunc = D3D11_COMPARISON_LESS;
+	if (depth_state) depth_state->GetDesc(&depth);
+	D3D11_DEPTH_STENCIL_VIEW_DESC view = {};
+	if (dsv) dsv->GetDesc(&view);
+	fprintf(g_trace, " z=%d/func%d/write%d stencil=%d/func%d/ref%u dsvflags=%u", depth.DepthEnable,
+		depth.DepthFunc, depth.DepthWriteMask, depth.StencilEnable, depth.FrontFace.StencilFunc, reference, view.Flags);
+	release(dsv); release(depth_state);
 	fputc('\n', g_trace);
 	release(ps); release(vs); release(rtv); release(srv);
 }
@@ -2658,6 +2739,9 @@ void shutdown()
 	g_created_external_exposure = false;
 	g_created_late_resolve = false;
 	release(g_depth_shader);
+	release(g_ui_depth_vs);
+	release(g_ui_depth_ps);
+	release(g_ui_depth_state);
 	release(g_dof_shader);
 	for (auto *history : { &g_dof_history, &g_bloom_history })
 	{

@@ -1,5 +1,19 @@
 # Watch Dogs DLSS
 
+## 1.2.4 — 2026-12-07
+
+- Fix profiler wires and other depth-tested world markers showing through walls
+  and characters with upscaling or Windy City II. The redirected HUD target had
+  an empty depth buffer; it now keeps the game's depth at native size and gets
+  the scene depth scaled up when upscaling.
+- Find the render scale setting in the `Disrupt_b64.dll` linked 2014-10-08, which
+  reported "Render scale setting not found" and had no quality presets.
+
+Validation: the user confirmed both fixes in game through the development loader
+(wires in DLAA and super resolution; the presets with the older DLL in the 2019
+game files). The exact standalone binary has not had a separate gameplay
+session. The optional RenoDX HDR package remains at 1.2.1.
+
 ## 1.2.3 — 2026-12-03
 
 - Resolve Windy City II native DLAA after late lighting/bloom effects, before

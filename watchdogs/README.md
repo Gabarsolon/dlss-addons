@@ -4,8 +4,12 @@ DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Version: 1.2.3.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.4.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
+
+Version 1.2.4 stops profiler wires and other world markers showing through walls
+and characters, and finds the render scale setting in an older build of
+`Disrupt_b64.dll` (linked 2014-10-08), so the quality presets work there too.
 
 Version 1.2.3 improves Windy City II light stability and HDR neon glow without
 lowering jitter strength. Native DLAA now includes the mod's late light effects;
