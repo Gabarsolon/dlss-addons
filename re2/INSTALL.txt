@@ -1,0 +1,47 @@
+Resident Evil 2 (2019) DLAA and DLSS Super Resolution 1.0.0
+For the Steam "dx11_non-rt" branch running in DirectX 11 only.
+
+Requirements
+- NVIDIA RTX graphics card and a current driver.
+- ReShade WITH FULL ADD-ON SUPPORT (tested with 6.8.0).
+- nvngx_dlss.dll, from NVIDIA's DLSS repository (not included):
+  https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+- Microsoft Visual C++ Redistributable, x64.
+- For the Render scale presets only: REFramework for the dx11_non-rt branch.
+
+Install
+1. Close the game.
+2. Install ReShade with full add-on support for re2.exe (Direct3D 10/11/12).
+3. Extract this ZIP into the folder with re2.exe, keeping the folders.
+4. Put nvngx_dlss.dll in the same folder as re2.exe.
+5. Remove or disable other DLSS or FSR mods for this game, including their
+   REFramework plugins and scripts.
+6. In the game's graphics options choose Anti-Aliasing: TAA.
+
+Use
+Open ReShade (Home), Add-ons, RE2 DLAA. Pick a Render scale: DLAA, Quality,
+Balanced, Performance or Ultra Performance ("Game setting" follows the in-game
+Image Quality). F9 switches DLSS off and on; "Enable hotkeys" disables F9.
+Settings are saved in re2dlaa.ini.
+
+RenoDX HDR (renodx-re2r-nonrt) can be used at the same time. Keep the game's
+FidelityFX CAS off. While upscaling, the add-on skips the sharpening pass, so
+RenoDX's sharpening slider only acts with DLAA; use this add-on's Sharpness.
+Use Borderless at your desktop resolution (in re2_config.ini: PCWindowMode=2 and
+PCResolution set to the desktop size). At a lower resolution the game enters
+exclusive fullscreen and RenoDX's HDR output can show a gray screen and then
+close the game with DXGI_ERROR_INVALID_CALL.
+
+Troubleshooting
+"waiting for the game's TAA pass": set Anti-Aliasing to TAA.
+"The REFramework script is not answering": check
+reframework\autorun\re2dlaa.lua, then Reset scripts in REFramework.
+For a bug report include re2dlaa.log, ReShade.log, GPU, driver and settings.
+
+Uninstall
+Close the game and delete re2dlaa.addon64, re2dlaa.ini, re2dlaa.log and
+reframework\autorun\re2dlaa.lua.
+
+Play offline. Not affiliated with Capcom or NVIDIA.
+This software contains source code provided by NVIDIA Corporation.
+Source: https://github.com/Gabarsolon/dlss-addons

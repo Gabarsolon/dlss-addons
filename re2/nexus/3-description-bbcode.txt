@@ -1,0 +1,62 @@
+Adds DLAA and DLSS Super Resolution to Resident Evil 2 (2019) through a ReShade add-on, using the game's own depth, motion vectors and temporal jitter.
+
+[b]Only for the Steam dx11_non-rt branch running in DirectX 11.[/b] The current DirectX 12 / ray tracing version is not supported.
+
+[size=4][b]Features[/b][/size]
+[list]
+[*][b]DLAA[/b] at native resolution.
+[*][b]DLSS Super Resolution[/b] with Quality 67%, Balanced 58%, Performance 50% and Ultra Performance 33% presets, or the game's own Image Quality setting.
+[*]DLSS model selector (Default, E, F, J, K, L, M). DLSS may ignore the older ones.
+[*]Sharpness slider.
+[*]Optional extra jitter, off by default, with a strength slider.
+[*]Texture mip bias while upscaling, so fences and fine textures keep their detail.
+[*]Lens distortion is applied after DLSS, and the game's sharpening pass is skipped while upscaling.
+[*]Works alongside the RenoDX HDR add-on and REFramework.
+[/list]
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]NVIDIA RTX graphics card and a current driver.
+[*][url=https://reshade.me]ReShade[/url] [b]with full add-on support[/b]. Tested with 6.8.0.
+[*][b]nvngx_dlss.dll[/b], from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA's DLSS repository[/url]. Not included.
+[*]Microsoft Visual C++ Redistributable, x64.
+[*]REFramework for the dx11_non-rt branch, only for the render scale presets.
+[/list]
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Close the game. Install ReShade with full add-on support for re2.exe (Direct3D 10/11/12).
+[*]Extract the ZIP into the folder with re2.exe, keeping the folders.
+[*]Put nvngx_dlss.dll in the same folder as re2.exe.
+[*]Remove or disable other DLSS or FSR mods for this game, including their REFramework plugins and scripts.
+[*]In the game's graphics options set Anti-Aliasing to [b]TAA[/b].
+[*]Open ReShade (Home), Add-ons, [b]RE2 DLAA[/b], and choose a Render scale.
+[/list]
+F9 switches DLSS off and on. [b]Enable hotkeys[/b] at the bottom of the panel disables F9. Settings are saved in re2dlaa.ini.
+
+[size=4][b]With RenoDX HDR[/b][/size]
+Keep the game's FidelityFX CAS off. While upscaling, RenoDX's sharpening slider has no effect; use this add-on's Sharpness.
+Use [b]Borderless at your desktop resolution[/b] (re2_config.ini: PCWindowMode=2, PCResolution set to the desktop size). At a lower resolution the game enters exclusive fullscreen, and RenoDX's HDR output can show a gray screen and then close the game with DXGI_ERROR_INVALID_CALL. The add-on does not touch the swap chain.
+
+[size=4][b]Tested and limitations[/b][/size]
+[list]
+[*]Tested on one RTX 5060 Laptop PC at 2560x1440, Borderless, with RenoDX HDR loaded: Super Resolution at Performance in a short session of the development build, and the F9 toggle.
+[*]Not confirmed in play: DLAA at 100%, Lens Distortion on, the sharpening skip, Quality, Balanced and Ultra Performance, motion of moving objects, long sessions, cutscenes, menus, other GPUs and resolutions.
+[*]The published single-file build has not been played itself; testing used the development build.
+[*]In Super Resolution the other post effects still run at render resolution before DLSS.
+[*]The Resident Evil 3 version of this add-on shows a game limitation at low render scales (some effects drawn less). It has not been checked in RE2.
+[/list]
+
+[size=4][b]Troubleshooting[/b][/size]
+"waiting for the game's TAA pass": set Anti-Aliasing to TAA.
+"The REFramework script is not answering": check reframework\autorun\re2dlaa.lua, then use Reset scripts in REFramework.
+For reports include [b]re2dlaa.log[/b], ReShade.log, your GPU, driver and settings.
+
+[size=4][b]Uninstall[/b][/size]
+Close the game and delete re2dlaa.addon64, re2dlaa.ini, re2dlaa.log and reframework\autorun\re2dlaa.lua.
+
+[size=4][b]Source and credits[/b][/size]
+[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.0]GitHub release[/url].
+This software contains source code provided by NVIDIA Corporation.
+Not affiliated with Capcom or NVIDIA. Play offline.
