@@ -29,3 +29,13 @@ Laptop, 2560x1440, Steam `dx11_non-rt`, RenoDX HDR `renodx-re2r-nonrt` loaded).
   F9 toggles DLSS as in RE3.
 - Another DLSS mod for RE2 (REFramework plugin `re2r-dlss-fsr4` and its Lua UI)
   must be removed first; two DLSS paths fight over the TAA input.
+- **Flicker from one-pixel glints (1.0.1):** at DLAA a single-pixel highlight
+  (about 397 in the TAA input, present in one frame only) made DLSS's output
+  swing between 328 and 544 around it, and one output block changed by a mean of
+  21 between frames. The add-on's **Highlight limit** caps the luminance of the
+  colour DLSS reads, so lowering it (20 to 60) stops the flicker; it dims real
+  lights above the value. Confirmed in play at DLAA.
+- **Taken from RE3, not checked in RE2:** the bloom composite shader `629a5b35`
+  (the **Bloom** checkbox skips it), the game-option upscale pass `42caa465`, and
+  the cutscene switch (no TAA draw in cutscenes, so Image Quality goes to 100%).
+  See [re3.md](re3.md).

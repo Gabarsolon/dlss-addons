@@ -1,4 +1,4 @@
-Resident Evil 2 (2019) DLAA and DLSS Super Resolution 1.0.0
+Resident Evil 2 (2019) DLAA and DLSS Super Resolution 1.0.1
 For the Steam "dx11_non-rt" branch running in DirectX 11 only.
 
 Requirements

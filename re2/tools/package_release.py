@@ -11,7 +11,7 @@ for marker in ['re2dlaa_core.dll', 'F11 captures', 'Flip jitter sign']:
 for runtime in [b'ucrtbased', b'vcruntime140d', b'msvcp140d']:
     assert runtime not in data.lower(), runtime
 
-version = '1.0.0'
+version = '1.0.1'
 files = {
     're2dlaa.addon64': binary,
     'reframework/autorun/re2dlaa.lua': project / 'reframework/autorun/re2dlaa.lua',
