@@ -84,8 +84,9 @@ constexpr uint32_t kTaaShader = 0xddfad309;
 // Adds the upsampled bloom (1280x720, t0) onto the frame; skipping this draw removes bloom.
 constexpr uint32_t kBloomShader = 0x629a5b35;
 constexpr uint32_t kUpscaleShader = 0xaff99b25;
-// With RenoDX HDR the same pass is its own shader; the source is slot t0 instead of t1.
-constexpr uint32_t kUpscaleShaderRenoDX = 0x42caa465;
+// When the game's own Image Quality option sets the scale (no REFramework script) the upscale is this later,
+// final pass instead (after tone mapping and HUD); its source is slot t0 instead of t1.
+constexpr uint32_t kUpscaleShaderFinal = 0x42caa465;
 
 void log(const char *format, ...)
 {
@@ -752,7 +753,7 @@ bool replace_upscale(command_list *cmd)
 	ID3D11PixelShader *ps = nullptr;
 	ctx->PSGetShader(&ps, nullptr, nullptr);
 	const uint32_t upscale_hash = ps != nullptr ? hash_of(ps) : 0;
-	const bool upscale = upscale_hash == kUpscaleShader || upscale_hash == kUpscaleShaderRenoDX;
+	const bool upscale = upscale_hash == kUpscaleShader || upscale_hash == kUpscaleShaderFinal;
 	release(ps);
 	if (!upscale)
 		return false;
@@ -761,7 +762,7 @@ bool replace_upscale(command_list *cmd)
 		return false;
 
 	ID3D11ShaderResourceView *source = nullptr;
-	ctx->PSGetShaderResources(upscale_hash == kUpscaleShaderRenoDX ? 0 : 1, 1, &source);
+	ctx->PSGetShaderResources(upscale_hash == kUpscaleShaderFinal ? 0 : 1, 1, &source);
 	ID3D11RenderTargetView *target = nullptr;
 	ctx->OMGetRenderTargets(1, &target, nullptr);
 	D3D11_TEXTURE2D_DESC color{}, screen{};

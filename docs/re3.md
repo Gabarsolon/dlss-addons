@@ -47,10 +47,14 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
   be read from REFramework Lua (access violation). Open: engine LOD and culling by
   projected size. A fix would need changing game code, so Quality or Balanced
   presets are the practical answer.
-- **Super Resolution did nothing next to RenoDX HDR:** the game's final upscale
-  draw is shader `aff99b25` (source in `t1`) alone, but with RenoDX loaded it is
-  `42caa465` (source in `t0`), so the add-on never saw its pass and left the
-  game's TAA running ("waiting for the upscale pass"). Both are accepted now.
+- **Super Resolution did nothing with the game's own Image Quality:** when the
+  scale comes from the REFramework script the upscale draw is `aff99b25` (source
+  in `t1`, before the HUD). When it comes from the game's option, the upscale is a
+  later pass `42caa465` (source in `t0`, after tone mapping and HUD), so the
+  add-on never saw its pass and left the game's TAA running ("waiting for the
+  upscale pass"). Both are accepted now; DLSS in the second case sees the
+  finished picture, HUD included (not judged in play). RenoDX was loaded in both
+  captures and does not mention `42caa465`, so it is not the cause.
 - **Bloom:** its chain (bright pass `eb1e43cf`, downsamples `f76db36a`, composite
   `629a5b35` at half size) reads the TAA output, so it runs after DLAA as usual.
   With DLAA the highlight energy matched the game's own TAA in a car-light scene

@@ -1,8 +1,8 @@
-0.1.2 - Bloom switch, cutscenes, RenoDX Super Resolution fix
+0.1.2 - Bloom switch, cutscenes, Super Resolution with the game's Image Quality
 - New: Bloom checkbox (leaves out the game's final bloom add).
 - New: Highlight limit slider for bloom flicker from one-pixel glints in Super Resolution. Default 1000 (practically no limit); try 20 to 60.
 - New: Native resolution in cutscenes (on by default, needs REFramework). Cutscenes have no TAA pass, so DLSS cannot run; Image Quality goes to 100% while one plays and returns afterwards.
-- Fixed: Super Resolution did nothing when RenoDX HDR replaced the game's final upscale pass.
+- Fixed: Super Resolution did nothing when the scale came from the game's own Image Quality option (the game upscales in a different, later pass there).
 - Removed: the Keep particles sharp option.
 
 0.1.1 - Mip bias choice and documented game limitation
