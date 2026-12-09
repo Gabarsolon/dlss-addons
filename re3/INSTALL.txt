@@ -1,4 +1,4 @@
-Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.1 (pre-release)
+Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.2 (pre-release)
 For the Steam "dx11_non-rt" branch running in DirectX 11 only.
 
 Requirements

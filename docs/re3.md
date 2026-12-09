@@ -47,6 +47,26 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
   be read from REFramework Lua (access violation). Open: engine LOD and culling by
   projected size. A fix would need changing game code, so Quality or Balanced
   presets are the practical answer.
+- **Super Resolution did nothing next to RenoDX HDR:** the game's final upscale
+  draw is shader `aff99b25` (source in `t1`) alone, but with RenoDX loaded it is
+  `42caa465` (source in `t0`), so the add-on never saw its pass and left the
+  game's TAA running ("waiting for the upscale pass"). Both are accepted now.
+- **Bloom:** its chain (bright pass `eb1e43cf`, downsamples `f76db36a`, composite
+  `629a5b35` at half size) reads the TAA output, so it runs after DLAA as usual.
+  With DLAA the highlight energy matched the game's own TAA in a car-light scene
+  (within 4%). In Super Resolution at Performance a one-pixel glint on a poster
+  swung 16x between frames at render size (peak 115, 29, 458); bloom turned that
+  into visible flicker, and the flicker was gone with bloom off. The add-on has a
+  **Bloom** switch (skips the composite draw) and a **Highlight limit**, which
+  caps the luminance of the TAA input in the pass-through while upscaling.
+  Whether the limit helps in play is not confirmed.
+- **Cutscenes have no TAA draw** (`ddfad309` never runs), so DLAA and Super
+  Resolution cannot run in them; the game's bilinear upscale `aff99b25` shows the
+  low resolution frame. The add-on asks the REFramework script for Image Quality
+  100% while no TAA draw has been seen for 20 frames, and restores the scale
+  when it returns (menus switch too). Depth and velocity do exist in cutscenes
+  (motion blur reads them), but there is no jitter; a cutscene DLSS entry point
+  was not built.
 - **Thin fences lost when upscaling:** material samplers have a mip bias of 0 at
   every render scale; swap them after the game binds them.
 - **Sharpening before DLSS** (the game's pass or RenoDX's RCAS) is skipped.

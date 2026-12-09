@@ -40,6 +40,21 @@ float3 load_color(int2 p,int2 size) { return Source.Load(int3(clamp(p,0,size-1),
     Target[p] = float4(max(0,clamp(center.rgb + 2*Strength*detail,lo-headroom,hi+headroom)),center.a);
 }
 )";
+// Pixels the transparent pass changed: the frame before the first particle draw against the TAA input.
+// DLSS reads it as "count the history for less here", which keeps sparks and embers from being averaged away.
+constexpr char kParticleMask[] = R"(
+Texture2D<float4> Before : register(t0);
+Texture2D<float4> After : register(t1);
+RWTexture2D<float> Mask : register(u0);
+[numthreads(8,8,1)] void main(uint3 p : SV_DispatchThreadID) {
+    uint width,height; Mask.GetDimensions(width,height);
+    if (p.x >= width || p.y >= height) return;
+    float3 a = max(Before.Load(int3(p.xy,0)).rgb,0), b = max(After.Load(int3(p.xy,0)).rgb,0);
+    float la = dot(a,float3(.2126,.7152,.0722)), lb = dot(b,float3(.2126,.7152,.0722));
+    float d = abs(lb - la) / (max(la,lb) + .05);
+    Mask[p.xy] = saturate((d - .1) * 5);
+}
+)";
 constexpr char kBlitVertex[] = R"(
 float4 vs(uint id : SV_VertexID) : SV_Position {
     return float4(id == 2 ? 3 : -1,id == 1 ? 3 : -1,0,1);
@@ -48,6 +63,18 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 constexpr char kBlitPixel[] = R"(
 Texture2D<float4> Source : register(t0);
 float4 ps(float4 p : SV_Position) : SV_Target { return Source.Load(int3(p.xy,0)); }
+)";
+
+// Copy with a ceiling on luminance, hue kept: one-pixel glints that the jitter makes pop in and out
+// otherwise drive the game's bloom, which then flickers.
+constexpr char kBlitLimited[] = R"(
+cbuffer Constants : register(b0) { float Limit; float3 Padding; };
+Texture2D<float4> Source : register(t0);
+float4 ps(float4 p : SV_Position) : SV_Target {
+    float4 c = Source.Load(int3(p.xy,0));
+    float luma = dot(c.rgb,float3(.2126,.7152,.0722));
+    return float4(c.rgb * min(1,Limit / max(luma,1e-4)),c.a);
+}
 )";
 
 // The game's lens distortion, applied after DLSS instead of before it.
@@ -104,10 +131,11 @@ struct Guard {
 struct Engine {
     ID3D11Device *device = nullptr;
     ID3DDeviceContextState *clean = nullptr;
-    ID3D11ComputeShader *prepare_shader = nullptr, *sharpen_shader = nullptr;
+    ID3D11ComputeShader *prepare_shader = nullptr, *sharpen_shader = nullptr, *mask_shader = nullptr;
+    Texture particle_mask;
     ID3D11Buffer *constants = nullptr;
     ID3D11VertexShader *vertex = nullptr;
-    ID3D11PixelShader *pixel = nullptr, *pixel_distorted = nullptr;
+    ID3D11PixelShader *pixel = nullptr, *pixel_distorted = nullptr, *pixel_limited = nullptr;
     ID3D11SamplerState *linear = nullptr;
     NVSDK_NGX_Parameter *parameters = nullptr;
     NVSDK_NGX_Handle *feature = nullptr;
@@ -132,12 +160,16 @@ struct Engine {
         HRESULT result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&prepare_shader); release(code);
         if (FAILED(result) || !compile(kSharpen,"main","cs_5_0",&code)) return false;
         result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&sharpen_shader); release(code);
+        if (FAILED(result) || !compile(kParticleMask,"main","cs_5_0",&code)) return false;
+        result = device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&mask_shader); release(code);
         if (FAILED(result) || !compile(kBlitVertex,"vs","vs_5_0",&code)) return false;
         result = device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vertex); release(code);
         if (FAILED(result) || !compile(kBlitPixel,"ps","ps_5_0",&code)) return false;
         result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel); release(code);
         if (FAILED(result) || !compile(kBlitDistorted,"ps","ps_5_0",&code)) return false;
         result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel_distorted); release(code);
+        if (FAILED(result) || !compile(kBlitLimited,"ps","ps_5_0",&code)) return false;
+        result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel_limited); release(code);
         D3D11_SAMPLER_DESC sampler{}; sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
         sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sampler.MaxLOD = D3D11_FLOAT32_MAX;
@@ -223,10 +255,26 @@ struct Engine {
         ID3D11ShaderResourceView *empty_inputs[3]{}; ID3D11UnorderedAccessView *empty_outputs[3]{};
         ctx->CSSetShaderResources(0,3,empty_inputs); ctx->CSSetUnorderedAccessViews(0,3,empty_outputs,nullptr);
     }
-    bool evaluate(ID3D11DeviceContext *ctx,ID3D11Resource *source,const float jitter[2],uint64_t frame) {
+    // Fills particle_mask (render size, R8) and returns it, or null.
+    ID3D11Resource *build_mask(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *before,ID3D11ShaderResourceView *after) {
+        if (!mask_shader || !width || !height) return nullptr;
+        D3D11_TEXTURE2D_DESC desc{};
+        if (particle_mask.resource) particle_mask.resource->GetDesc(&desc);
+        if ((!particle_mask.resource || desc.Width != width || desc.Height != height) &&
+            !particle_mask.create(device,width,height,DXGI_FORMAT_R8_UNORM)) return nullptr;
+        ID3D11ShaderResourceView *inputs[]{before,after};
+        ctx->CSSetShader(mask_shader,nullptr,0); ctx->CSSetShaderResources(0,2,inputs);
+        ctx->CSSetUnorderedAccessViews(0,1,&particle_mask.uav,nullptr);
+        ctx->Dispatch((width+7)/8,(height+7)/8,1);
+        ID3D11ShaderResourceView *empty_inputs[2]{}; ID3D11UnorderedAccessView *empty_output = nullptr;
+        ctx->CSSetShaderResources(0,2,empty_inputs); ctx->CSSetUnorderedAccessViews(0,1,&empty_output,nullptr);
+        return particle_mask.resource;
+    }
+    bool evaluate(ID3D11DeviceContext *ctx,ID3D11Resource *source,const float jitter[2],uint64_t frame,ID3D11Resource *bias_mask = nullptr) {
         NVSDK_NGX_D3D11_DLSS_Eval_Params params{};
         params.Feature.pInColor = source; params.Feature.pInOutput = output.resource;
         params.pInDepth = depth.resource; params.pInMotionVectors = motion.resource;
+        params.pInBiasCurrentColorMask = bias_mask; // where the history should count for less (particles)
         params.InRenderSubrectDimensions.Width = width; params.InRenderSubrectDimensions.Height = height;
         params.InMVScaleX = params.InMVScaleY = 1;
         params.InJitterOffsetX = jitter[0]; params.InJitterOffsetY = jitter[1];
@@ -252,14 +300,17 @@ struct Engine {
     }
     // A draw, not a copy, so a target RenoDX has widened still works.
     void blit(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source,ID3D11RenderTargetView *target,UINT w,UINT h,
-        const float *distortion = nullptr) {
+        const float *distortion = nullptr,float limit = 0) {
         // NGX is free to change bindings. Guard restores every game binding afterward.
         ctx->ClearState();
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(vertex,nullptr,0); ctx->PSSetShader(distortion ? pixel_distorted : pixel,nullptr,0);
+        ctx->VSSetShader(vertex,nullptr,0); ctx->PSSetShader(distortion ? pixel_distorted : limit > 0 ? pixel_limited : pixel,nullptr,0);
         if (distortion) {
             ctx->UpdateSubresource(constants,0,nullptr,distortion,0,0);
             ctx->PSSetConstantBuffers(0,1,&constants); ctx->PSSetSamplers(0,1,&linear);
+        } else if (limit > 0) {
+            const float values[]{limit,0,0,0}; ctx->UpdateSubresource(constants,0,nullptr,values,0,0);
+            ctx->PSSetConstantBuffers(0,1,&constants);
         }
         ctx->PSSetShaderResources(0,1,&source); ctx->OMSetRenderTargets(1,&target,nullptr);
         const D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1}; ctx->RSSetViewports(1,&viewport);
@@ -273,8 +324,8 @@ struct Engine {
         if (parameters) NVSDK_NGX_D3D11_DestroyParameters(parameters);
         parameters = nullptr;
         if (initialized && device) NVSDK_NGX_D3D11_Shutdown1(device);
-        color.clear(); motion.clear(); depth.clear(); output.clear(); sharpened.clear();
-        release(prepare_shader); release(sharpen_shader); release(constants); release(vertex); release(pixel); release(pixel_distorted); release(linear); release(clean); release(device);
+        color.clear(); motion.clear(); depth.clear(); output.clear(); sharpened.clear(); particle_mask.clear();
+        release(prepare_shader); release(sharpen_shader); release(mask_shader); release(constants); release(vertex); release(pixel); release(pixel_distorted); release(pixel_limited); release(linear); release(clean); release(device);
         initialized = failed = false; width = height = out_width = out_height = 0; last_error = 0; last_eval = ~0ull;
     }
 };

@@ -1,6 +1,6 @@
 # Resident Evil 3 (2020) DLAA, DX11 non-RT
 
-**Pre-release 0.1.1.** DLAA and Super Resolution at Performance have been played
+**Pre-release 0.1.2.** DLAA and Super Resolution at Performance have been played
 briefly on one PC. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what is not
 confirmed, and [INSTALL.txt](INSTALL.txt) to install.
 
@@ -16,7 +16,12 @@ used. Do not run it together with another DLSS add-on.
 
 In the ReShade overlay: **DLSS** (F9), **Render scale** (Game setting, DLAA, Quality,
 Balanced, Performance, Ultra Performance; needs REFramework and
-`reframework\autorun\re3dlaa.lua`), **DLSS model** (default: DLSS's own choice), **Sharpness** (0 to 1, default 0), **Apply lens distortion
+`reframework\autorun\re3dlaa.lua`), **DLSS model** (default: DLSS's own choice), **Bloom** (on; off leaves out the game's final bloom add),
+**Native resolution in cutscenes** (on; cutscenes have no TAA pass, so DLSS cannot run there: Image
+Quality goes to 100% while one plays and returns to the Render scale afterwards; needs REFramework),
+**Highlight limit** (default 1000, the maximum: practically no limit; 0 = off; Super Resolution only: caps the luminance of the game's TAA input so
+one-pixel glints do not make the game's bloom flicker; try 20 to 60),
+**Sharpness** (0 to 1, default 0), **Apply lens distortion
 after DLSS** (on), **Skip game sharpening while upscaling** (on; the game's
 sharpen pass, or RenoDX's RCAS in its place, becomes a copy in Super Resolution
 only, so its slider does nothing there), **Extra jitter** (off by default, strength

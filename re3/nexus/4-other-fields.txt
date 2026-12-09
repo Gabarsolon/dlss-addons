@@ -1,8 +1,8 @@
 Game: Resident Evil 3 (2020)
-Version: 0.1.1
+Version: 0.1.2
 Category suggestion: Visuals / Graphics
-Main file: RE3DLSS-0.1.1.zip
-File name: RE3 DX11 DLSS and DLAA 0.1.1 (pre-release)
+Main file: RE3DLSS-0.1.2.zip
+File name: RE3 DX11 DLSS and DLAA 0.1.2 (pre-release)
 File description:
 DLAA and DLSS Super Resolution ReShade add-on for the DX11 non-RT branch. Extract beside re3.exe, obtain nvngx_dlss.dll separately and set Anti-Aliasing to TAA. Pre-release: read the limitations in the description, including a game limitation at low render scales (some fire, distant figures and contact shadows are missing, with or without this add-on).
 

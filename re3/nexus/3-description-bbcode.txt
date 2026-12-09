@@ -13,6 +13,8 @@ This is a [b]pre-release[/b]. It has been played briefly on one PC.
 [*]Optional extra jitter, off by default, with a strength slider.
 [*]Texture mip bias while upscaling, so fences and fine textures keep their detail.
 [*]Lens distortion is applied after DLSS, and the game's sharpening pass is skipped while upscaling.
+[*][b]Bloom[/b] switch, and a [b]Highlight limit[/b] slider for bloom flicker from one-pixel glints in Super Resolution (practically off by default).
+[*][b]Native resolution in cutscenes[/b]: cutscenes have no TAA pass, so DLSS cannot run there; Image Quality goes to 100% while one plays (needs REFramework).
 [*]Works alongside the RenoDX HDR add-on and REFramework.
 [/list]
 
@@ -42,7 +44,7 @@ Keep the game's FidelityFX CAS off. While upscaling, RenoDX's sharpening slider 
 [size=4][b]Tested and limitations[/b][/size]
 [list]
 [*]Tested on one RTX 5060 Laptop PC at 2560x1440: DLAA with RenoDX loaded, and Super Resolution at Performance with the game's Lens Distortion off.
-[*]Not yet confirmed in play: Lens Distortion on, the sharpening skip, Quality and Balanced, long sessions, cutscenes, menus, motion of moving objects, other GPUs and resolutions.
+[*]Not yet confirmed in play: the cutscene switch, the Highlight limit, Lens Distortion on, the sharpening skip, Quality and Balanced, long sessions, cutscenes, menus, motion of moving objects, other GPUs and resolutions.
 [*]The published single-file build has not been played yet; testing used the development build.
 [*]In Super Resolution the other post effects still run at render resolution before DLSS.
 [*][b]Known game limitation:[/b] at a lower render resolution the game itself draws some things less: parts of fire and smoke effects, distant figures and small contact shadows can be missing or fade in about a second after you raise the scale. This happens with this add-on switched off and at a native 1280x720 output too, so it comes from the game's renderer, not from DLSS. DLAA is not affected; Quality and Balanced keep more than Performance. I found no game setting that changes it (details in the GitHub docs).
@@ -58,6 +60,6 @@ Close the game and delete re3dlaa.addon64, re3dlaa.ini, re3dlaa.log and reframew
 
 [size=4][b]Source and credits[/b][/size]
 [url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
-[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.1.1]GitHub release[/url].
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.1.2]GitHub release[/url].
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Capcom or NVIDIA. Play offline.

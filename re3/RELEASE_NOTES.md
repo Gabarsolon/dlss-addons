@@ -1,5 +1,9 @@
 Pre-release for the Steam `dx11_non-rt` branch of Resident Evil 3 (2020), DirectX 11.
 
+**New in 0.1.2**
+- Bloom checkbox, Highlight limit slider (bloom flicker from one-pixel glints in Super Resolution; default practically off), Native resolution in cutscenes (needs REFramework), Super Resolution fixed next to RenoDX HDR (its upscale pass is a different shader); the Keep particles sharp option is gone.
+- Not played yet: the cutscene switch and the Highlight limit.
+
 **What it does**
 - DLAA, and DLSS Super Resolution with Quality, Balanced, Performance and Ultra Performance presets (presets need REFramework and the included script).
 - DLSS model selector, sharpness, optional extra jitter (off by default), texture mip bias while upscaling (with a choice of which samplers it applies to).
