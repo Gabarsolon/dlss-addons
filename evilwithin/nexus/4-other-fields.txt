@@ -3,7 +3,7 @@ Page: https://www.nexusmods.com/theevilwithin/mods/76
 Version: 1.0.1
 Category: Miscellaneous (2)
 Main file: TEWDLSS-1.0.1.zip
-File name: The Evil Within DLSS and DLAA 1.0.1 - Motion Blur OFF
+File name: The Evil Within DLSS 1.0.1 - Motion Blur OFF
 File category: main
 Primary mod manager download: true
 Update mod version: true
