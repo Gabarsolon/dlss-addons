@@ -1,0 +1,65 @@
+The Evil Within (2014) - DLAA and DLSS Super Resolution 1.0.0
+Windows x64, Direct3D 11. Not for The Evil Within 2.
+
+Requirements
+- NVIDIA RTX graphics card and a compatible NVIDIA driver.
+- ReShade WITH FULL ADD-ON SUPPORT (development testing used 6.8.0).
+  https://reshade.me
+- nvngx_dlss.dll from NVIDIA's DLSS repository (not included):
+  https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+- Microsoft Visual C++ Redistributable, x64.
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+
+Install
+1. Close the game.
+2. Install ReShade with full add-on support for EvilWithin.exe, choosing
+   Direct3D 10/11/12. No ReShade shader preset is required.
+3. Extract this ZIP into the folder containing EvilWithin.exe.
+4. Put nvngx_dlss.dll in that same folder.
+5. Disable competing DLSS/FSR add-ons or upscaling injectors. If upgrading from
+   this mod's development build, replace tewdlss.addon64 and remove the old
+   tewdlss_core.dll. Keep tewdlss.ini to preserve your settings.
+6. In the game's graphics options choose Anti-Aliasing: FXAA, Motion Blur: ON.
+7. Open ReShade with Home and select The Evil Within DLSS.
+   Choose DLAA (100%) for native resolution, or a Super Resolution render scale.
+
+Use
+F8 toggles DLSS/DLAA. Enable hotkeys at the bottom of the add-on panel disables
+all add-on shortcuts. Overlay controls remain usable with hotkeys disabled.
+The release has no F11 capture or development controls.
+
+Render scale choices: Engine's own scale, DLAA 100%, Quality 67%, Balanced 58%,
+Performance 50%, Ultra Performance 33%, or Custom 33-100%. The default follows
+the engine's scale; select DLAA explicitly to request 100%.
+
+Fresh-install defaults: DLSS/DLAA enabled, Extra jitter ON at 100% strength,
+Particle clarity OFF, Sharpness OFF, DLSS model Default (DLSS decides),
+Texture mip bias ON while upscaling, extra mip bias -0.50, applies to all
+samplers with mips (including page tables), Borderless OFF, Disable vsync OFF,
+Enable hotkeys ON. Saved settings in tewdlss.ini take precedence.
+
+Known limits and testing
+Camera motion only: moving objects and effects can leave trails. DLSS runs
+after motion blur on an 8-bit image. Motion blur off is not verified.
+Low resolution does not guarantee an FPS gain or full GPU utilization.
+An initial in-game run supported the rapid-memory-growth fix, but long sessions
+are unverified. An earlier low-scale experiment crashed for an unknown reason.
+This exact release binary still needs a gameplay check before stable publication.
+See RELEASE_NOTES.md for the full testing scope.
+
+Troubleshooting
+If the overlay waits for the camera motion pass, turn motion blur on and load
+a gameplay scene. If the panel is missing, check ReShade has full add-on support
+and tewdlss.addon64 is next to EvilWithin.exe. For DLSS errors, check the runtime
+is installed and include tewdlss.log, tewdlss-loader.log and ReShade.log in reports.
+If memory keeps growing rapidly, exit the game. There is no automatic shutdown.
+Borderless is optional: select windowed mode at desktop resolution before using it.
+
+Uninstall
+Close the game and remove tewdlss.addon64. Optionally remove tewdlss.ini,
+tewdlss.log and tewdlss-loader.log. Remove nvngx_dlss.dll only if no other mod
+needs it. ReShade is separate; remove it through its installer if desired.
+
+Play offline. Not affiliated with Tango Gameworks, Bethesda or NVIDIA.
+This software contains source code provided by NVIDIA Corporation.
+Source (MIT): https://github.com/Gabarsolon/dlss-addons

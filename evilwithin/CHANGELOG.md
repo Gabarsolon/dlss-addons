@@ -1,0 +1,16 @@
+# Changelog
+
+## 1.0.0 — release candidate
+
+- Initial DLAA and DLSS Super Resolution package for The Evil Within (2014).
+- Single-file release build excludes development captures and benchmark polling.
+- Camera-derived motion vectors, matched extra viewport jitter and DLSS jitter.
+- Output sharpness, Particle clarity, model selection and upscaling mip bias.
+- Render scale presets, optional borderless mode, vsync control and F8 toggle.
+- Fix accumulating ReShade pipeline-destruction callbacks by tracking shader
+  lifetime with one private COM tag per shader.
+- Fix sampler references retained when clamping produces an unchanged descriptor.
+- Default Extra jitter to on at 100% and Particle clarity to off, as requested.
+- Remove diagnostic automatic shutoff. Preserve saved settings.
+
+Exact release binary and long sessions still need gameplay verification.
