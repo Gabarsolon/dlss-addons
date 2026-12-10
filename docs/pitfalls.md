@@ -62,6 +62,12 @@ spending an evening on a symptom that has been seen.
 | Hang leaving the garage | ABBA deadlock between the add-on's lock and D3D's, in `destroy_resource` on a loading thread | NFS 2015 |
 | Black screen with OptiScaler | The EA app's in-game overlay | NFS 2015 |
 
+## Memory growth
+
+| Symptom | Cause | Game |
+|---|---|---|
+| RAM grows even after DLSS evaluations stop; shader/sampler caches stay constant | A global `destroy_pipeline` listener makes ReShade 6.8 append destruction-notifier callbacks to repeatedly requested, cached blend/depth/rasterizer states. Track shader lifetime with a deduplicated private COM tag instead. Reproduced without the game or DLSS; the first fixed gameplay run no longer showed the runaway | The Evil Within |
+
 ## Frame rate
 
 | Symptom | Cause | Game |

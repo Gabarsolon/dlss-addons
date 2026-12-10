@@ -1,0 +1,9 @@
+1.0.0 release candidate
+Initial DLAA and DLSS Super Resolution package for The Evil Within (2014).
+Render scale presets and custom scale, model selection, sharpness, Particle
+clarity, extra jitter, texture mip bias, optional borderless and vsync controls.
+Includes fixes for pipeline-destruction callback accumulation and unchanged
+clamped sampler references. Extra jitter defaults ON at 100%; Particle clarity
+defaults OFF. Saved settings are preserved. No automatic shutdown.
+Single-file release excludes development capture and benchmark tools.
+Exact release binary and long sessions still need gameplay verification.
