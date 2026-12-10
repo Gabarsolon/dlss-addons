@@ -1,5 +1,7 @@
 # The Evil Within (2014) DLAA and Super Resolution
 
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1) · [Nexus Mods](https://www.nexusmods.com/theevilwithin/mods/76)
+
 **Release 1.0.1.** [Download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1).
 **Motion Blur OFF is now supported.** The user confirmed the new development
 core runs DLAA with blur off; the exact single-file package has not been played.

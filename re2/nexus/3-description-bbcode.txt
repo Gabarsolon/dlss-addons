@@ -11,6 +11,8 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 2 (2019) through a ReShade 
 [*]Optional extra jitter, off by default, with a strength slider.
 [*]Texture mip bias while upscaling, so fences and fine textures keep their detail.
 [*]Lens distortion is applied after DLSS, and the game's sharpening pass is skipped while upscaling.
+[*][b]Bloom[/b] switch, and a [b]Highlight limit[/b] slider that caps one-pixel glints so they stop flickering (practically off by default).
+[*][b]Native resolution in cutscenes[/b]: raises Image Quality to 100% while the TAA pass is absent (needs REFramework). The user reports this worked in RE3; it has not yet been tested in RE2.
 [*]Works alongside the RenoDX HDR add-on and REFramework.
 [/list]
 
@@ -41,7 +43,8 @@ Use [b]Borderless at your desktop resolution[/b] (re2_config.ini: PCWindowMode=2
 [size=4][b]Tested and limitations[/b][/size]
 [list]
 [*]Tested on one RTX 5060 Laptop PC at 2560x1440, Borderless, with RenoDX HDR loaded: Super Resolution at Performance in a short session of the development build, and the F9 toggle.
-[*]Not confirmed in play: DLAA at 100%, Lens Distortion on, the sharpening skip, Quality, Balanced and Ultra Performance, motion of moving objects, long sessions, cutscenes, menus, other GPUs and resolutions.
+[*]Highlight limit at DLAA was confirmed in RE2. The user also confirmed the Bloom switch works in RE2 on 2026-12-11; its tested mode was not specified.
+[*]Not confirmed in RE2: Native resolution in cutscenes, upscaling through the game's own Image Quality option, Lens Distortion on, the sharpening skip, Quality, Balanced and Ultra Performance, motion of moving objects, long sessions, menus, other GPUs and resolutions. Broader DLAA coverage beyond the Highlight limit check is not established.
 [*]The published single-file build has not been played itself; testing used the development build.
 [*]In Super Resolution the other post effects still run at render resolution before DLSS.
 [*]The Resident Evil 3 version of this add-on shows a game limitation at low render scales (some effects drawn less). It has not been checked in RE2.
@@ -57,6 +60,6 @@ Close the game and delete re2dlaa.addon64, re2dlaa.ini, re2dlaa.log and reframew
 
 [size=4][b]Source and credits[/b][/size]
 [url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
-[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.0]GitHub release[/url].
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1]GitHub release[/url].
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Capcom or NVIDIA. Play offline.

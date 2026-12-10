@@ -4,7 +4,7 @@ namespace dlss {
 // The game's velocity is previous minus current in NDC, stored in G and B, and
 // current is the jittered pixel position. DLSS wants unjittered motion in pixels.
 constexpr char kPrepare[] = R"(
-cbuffer Constants : register(b0) { float2 ProjectionJitter; float2 Padding; };
+cbuffer Constants : register(b0) { float2 ProjectionJitter; float Limit; float Padding; };
 Texture2D<float4> Color : register(t0);
 Texture2D<float4> Velocity : register(t1);
 Texture2D<float> Depth : register(t2);
@@ -15,7 +15,9 @@ RWTexture2D<float> DepthOut : register(u2);
     uint width,height; ColorOut.GetDimensions(width,height);
     if (p.x >= width || p.y >= height) return;
     float3 c = Color.Load(int3(p.xy,0)).rgb;
-    ColorOut[p.xy] = float4(min(max(c,0),65000),1);
+    c = min(max(c,0),65000);
+    if (Limit > 0) c *= min(1,Limit / max(dot(c,float3(.2126,.7152,.0722)),1e-4));
+    ColorOut[p.xy] = float4(c,1);
     MotionOut[p.xy] = (Velocity.Load(int3(p.xy,0)).gb - ProjectionJitter) * float2(width,height) * float2(0.5,-0.5);
     DepthOut[p.xy] = Depth.Load(int3(p.xy,0));
 }
@@ -63,6 +65,18 @@ float4 vs(uint id : SV_VertexID) : SV_Position {
 constexpr char kBlitPixel[] = R"(
 Texture2D<float4> Source : register(t0);
 float4 ps(float4 p : SV_Position) : SV_Target { return Source.Load(int3(p.xy,0)); }
+)";
+
+// Copy with a ceiling on luminance, hue kept: one-pixel glints that the jitter makes pop in and out
+// otherwise drive the game's bloom, which then flickers.
+constexpr char kBlitLimited[] = R"(
+cbuffer Constants : register(b0) { float Limit; float3 Padding; };
+Texture2D<float4> Source : register(t0);
+float4 ps(float4 p : SV_Position) : SV_Target {
+    float4 c = Source.Load(int3(p.xy,0));
+    float luma = dot(c.rgb,float3(.2126,.7152,.0722));
+    return float4(c.rgb * min(1,Limit / max(luma,1e-4)),c.a);
+}
 )";
 
 // The game's lens distortion, applied after DLSS instead of before it.
@@ -123,7 +137,7 @@ struct Engine {
     Texture particle_mask;
     ID3D11Buffer *constants = nullptr;
     ID3D11VertexShader *vertex = nullptr;
-    ID3D11PixelShader *pixel = nullptr, *pixel_distorted = nullptr;
+    ID3D11PixelShader *pixel = nullptr, *pixel_distorted = nullptr, *pixel_limited = nullptr;
     ID3D11SamplerState *linear = nullptr;
     NVSDK_NGX_Parameter *parameters = nullptr;
     NVSDK_NGX_Handle *feature = nullptr;
@@ -156,6 +170,8 @@ struct Engine {
         result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel); release(code);
         if (FAILED(result) || !compile(kBlitDistorted,"ps","ps_5_0",&code)) return false;
         result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel_distorted); release(code);
+        if (FAILED(result) || !compile(kBlitLimited,"ps","ps_5_0",&code)) return false;
+        result = device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&pixel_limited); release(code);
         D3D11_SAMPLER_DESC sampler{}; sampler.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
         sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
         sampler.MaxLOD = D3D11_FLOAT32_MAX;
@@ -230,8 +246,8 @@ struct Engine {
         return !failed;
     }
     void pack(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source,ID3D11ShaderResourceView *velocity,
-        ID3D11ShaderResourceView *device_depth,const float projection_jitter[2]) {
-        const float values[]{projection_jitter[0],projection_jitter[1],0,0};
+        ID3D11ShaderResourceView *device_depth,const float projection_jitter[2],float limit = 0) {
+        const float values[]{projection_jitter[0],projection_jitter[1],limit,0};
         ctx->UpdateSubresource(constants,0,nullptr,values,0,0);
         ID3D11ShaderResourceView *inputs[]{source,velocity,device_depth};
         ID3D11UnorderedAccessView *outputs[]{color.uav,motion.uav,depth.uav};
@@ -286,14 +302,17 @@ struct Engine {
     }
     // A draw, not a copy, so a target RenoDX has widened still works.
     void blit(ID3D11DeviceContext *ctx,ID3D11ShaderResourceView *source,ID3D11RenderTargetView *target,UINT w,UINT h,
-        const float *distortion = nullptr) {
+        const float *distortion = nullptr,float limit = 0) {
         // NGX is free to change bindings. Guard restores every game binding afterward.
         ctx->ClearState();
         ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(vertex,nullptr,0); ctx->PSSetShader(distortion ? pixel_distorted : pixel,nullptr,0);
+        ctx->VSSetShader(vertex,nullptr,0); ctx->PSSetShader(distortion ? pixel_distorted : limit > 0 ? pixel_limited : pixel,nullptr,0);
         if (distortion) {
             ctx->UpdateSubresource(constants,0,nullptr,distortion,0,0);
             ctx->PSSetConstantBuffers(0,1,&constants); ctx->PSSetSamplers(0,1,&linear);
+        } else if (limit > 0) {
+            const float values[]{limit,0,0,0}; ctx->UpdateSubresource(constants,0,nullptr,values,0,0);
+            ctx->PSSetConstantBuffers(0,1,&constants);
         }
         ctx->PSSetShaderResources(0,1,&source); ctx->OMSetRenderTargets(1,&target,nullptr);
         const D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1}; ctx->RSSetViewports(1,&viewport);
@@ -308,7 +327,7 @@ struct Engine {
         parameters = nullptr;
         if (initialized && device) NVSDK_NGX_D3D11_Shutdown1(device);
         color.clear(); motion.clear(); depth.clear(); output.clear(); sharpened.clear(); particle_mask.clear();
-        release(prepare_shader); release(sharpen_shader); release(mask_shader); release(constants); release(vertex); release(pixel); release(pixel_distorted); release(linear); release(clean); release(device);
+        release(prepare_shader); release(sharpen_shader); release(mask_shader); release(constants); release(vertex); release(pixel); release(pixel_distorted); release(pixel_limited); release(linear); release(clean); release(device);
         initialized = failed = false; width = height = out_width = out_height = 0; last_error = 0; last_eval = ~0ull;
     }
 };

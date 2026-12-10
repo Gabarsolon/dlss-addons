@@ -1,5 +1,7 @@
 # Watch Dogs DLSS
 
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/watchdogs-v1.2.4) · [Nexus Mods](https://www.nexusmods.com/watchdogs/mods/630)
+
 DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.

@@ -1,3 +1,10 @@
+1.0.1 - Highlight limit, bloom switch, cutscenes
+- New: Highlight limit slider. Caps the luminance of the colour DLSS reads (DLAA) or the game's TAA input (Super Resolution), so one-pixel glints stop flickering. Default 1000 (practically no limit); try 20 to 60.
+- New: Bloom checkbox (leaves out the game's final bloom add).
+- New: Native resolution in cutscenes (on by default, needs REFramework): cutscenes have no TAA pass, so Image Quality goes to 100% while one plays.
+- New: Super Resolution also works when the scale comes from the game's own Image Quality option.
+- Removed: the Keep particles sharp option.
+
 1.0.0 - First release
 - DLAA using the game's depth, motion vectors and temporal jitter.
 - DLSS Super Resolution with Quality, Balanced, Performance and Ultra Performance presets.

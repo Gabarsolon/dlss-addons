@@ -1,5 +1,7 @@
 # Assassin's Creed Syndicate DLSS
 
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/acsyndicate-v1.1.4) · [Nexus Mods](https://www.nexusmods.com/assassinscreedsyndicate/mods/217)
+
 DLSS for Assassin's Creed Syndicate (2015, PC), as a ReShade add-on: DLAA at
 native resolution, or DLSS upscaling with the HUD and menus drawn at screen
 resolution. It uses the game's own depth and camera matrices. No optical-flow

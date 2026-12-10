@@ -1,6 +1,8 @@
 # Resident Evil 2 (2019) DLAA and DLSS Super Resolution, DX11 non-RT
 
-**Release 1.0.0.** Ported from the Resident Evil 3 add-on (the two games share the
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1) · [Nexus Mods](https://www.nexusmods.com/residentevil22019/mods/3307)
+
+**Release 1.0.1.** Ported from the Resident Evil 3 add-on (the two games share the
 renderer). See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what has and has not been
 played, and [INSTALL.txt](INSTALL.txt) to install.
 
@@ -20,7 +22,7 @@ Balanced, Performance, Ultra Performance; needs REFramework and
 **Sharpness** (0 to 1, default 0), **Apply lens distortion after DLSS** (on),
 **Skip game sharpening while upscaling** (on), **Extra jitter** (off by default,
 strength 0 to 1), **Texture mip bias** (on; only while upscaling: log2(render /
-screen) plus **Extra mip bias**, default -0.5), **Keep particles sharp** (off) and
+screen) plus **Extra mip bias**, default -0.5), **Bloom** (on), **Highlight limit** (default 1000, practically no limit; 0 = off; caps the luminance of the colour DLSS reads so one-pixel glints do not flicker or drive the game's bloom; try 20 to 60), **Native resolution in cutscenes** (on; Image Quality goes to 100% while no TAA draw appears; needs REFramework) and
 **Enable hotkeys** (F9).
 
 ## How it works
