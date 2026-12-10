@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 — release candidate
+## 1.0.0 — 2026-12-10
 
 - Initial DLAA and DLSS Super Resolution package for The Evil Within (2014).
 - Single-file release build excludes development captures and benchmark polling.
@@ -13,4 +13,5 @@
 - Default Extra jitter to on at 100% and Particle clarity to off, as requested.
 - Remove diagnostic automatic shutoff. Preserve saved settings.
 
-Exact release binary and long sessions still need gameplay verification.
+The user confirmed the exact release binary works. Long sessions remain
+unverified. Motion blur OFF is unsupported; keep motion blur ON.

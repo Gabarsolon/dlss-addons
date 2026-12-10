@@ -40,11 +40,12 @@ Enable hotkeys ON. Saved settings in tewdlss.ini take precedence.
 
 Known limits and testing
 Camera motion only: moving objects and effects can leave trails. DLSS runs
-after motion blur on an 8-bit image. Motion blur off is not verified.
+after motion blur on an 8-bit image. Motion blur OFF is not supported.
 Low resolution does not guarantee an FPS gain or full GPU utilization.
 An initial in-game run supported the rapid-memory-growth fix, but long sessions
 are unverified. An earlier low-scale experiment crashed for an unknown reason.
-This exact release binary still needs a gameplay check before stable publication.
+The user installed the exact release binary and confirmed it works on 2026-12-10.
+That is a basic gameplay check, with duration and mode coverage unspecified.
 See RELEASE_NOTES.md for the full testing scope.
 
 Troubleshooting

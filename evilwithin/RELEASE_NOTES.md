@@ -1,7 +1,11 @@
 # The Evil Within DLSS 1.0.0
 
-**Release candidate: prepared, not published.** The exact release binary has not
-been played yet. Publish as a pre-release if it is distributed before that check.
+**Release 1.0.0.** The user installed the exact release binary and confirmed
+that it works on 2026-12-10. This is a basic gameplay confirmation; duration
+and mode coverage were not specified.
+
+**Required game settings: FXAA and Motion Blur ON.** DLSS/DLAA does not currently
+work with motion blur off.
 
 DLAA and DLSS Super Resolution for The Evil Within (2014), Windows x64,
 Direct3D 11, through ReShade with full add-on support.
@@ -35,13 +39,19 @@ This supports the fix in that observed session, not a long-session guarantee.
 
 The latest diagnostic overlay was captured in game showing DLAA at 2560x1440,
 Extra jitter at 100% and Particle clarity at 0. The release build removes test
-tools but uses the same rendering code; that exact binary remains unplayed.
+tools but uses the same rendering code. After installing the exact release
+binary, the user confirmed "works fine". Long-session stability and untested
+modes remain unverified.
+
+The ZIP and add-on are the same tested files staged on Nexus. The bundled docs
+were written before this gameplay check; this dated confirmation supersedes
+their earlier release-candidate/unplayed status.
 
 ## Known limits
 
 - Camera-only motion vectors; moving characters and effects may ghost.
 - DLSS reads the motion-blurred 8-bit scene. Use FXAA and keep motion blur on.
-  Motion blur off has not been tested.
+  The user reports that DLSS does not work with motion blur off; it is unsupported.
 - The remaining FPS/GPU-utilization limit is unresolved. The earlier standalone
   build did not improve FPS over the development loader in the user's test.
 - One early low-scale experiment crashed with heap corruption; the cause remains

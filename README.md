@@ -11,7 +11,7 @@ game's own colour, depth and motion vectors.
 | theHunter: Call of the Wild | [thehunter](thehunter) | [thehunter-v1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1) |
 | Resident Evil 3 (2020), DX11 non-RT | [re3](re3) | [re3-v0.1.2](https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.1.2) (pre-release) |
 | Resident Evil 2 (2019), DX11 non-RT | [re2](re2) | [re2-v1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1) |
-| The Evil Within (2014) | [evilwithin](evilwithin) | [1.0.0 release candidate prepared](evilwithin/RELEASE_NOTES.md) (not published) |
+| The Evil Within (2014) | [evilwithin](evilwithin) | [evilwithin-v1.0.0](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.0) |
 
 Each folder has its own requirements, install steps and known issues. All need an
 NVIDIA RTX card, ReShade with full add-on support and `nvngx_dlss.dll` from

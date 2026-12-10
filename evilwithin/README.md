@@ -1,9 +1,9 @@
 # The Evil Within (2014) DLAA and Super Resolution
 
-**Version 1.0.0 release candidate, prepared for publication.** DLAA and Super
-Resolution run in the user's game. The exact release binary still needs a
-gameplay check before a stable release. See [INSTALL.txt](INSTALL.txt) and
-[RELEASE_NOTES.md](RELEASE_NOTES.md) for setup and tested limits.
+**Release 1.0.0.** [Download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.0).
+The user installed the exact release binary and confirmed it works. Keep
+**FXAA and Motion Blur ON**; blur off is unsupported. See [INSTALL.txt](INSTALL.txt)
+and [RELEASE_NOTES.md](RELEASE_NOTES.md) for setup and tested limits.
 
 ## Install
 
@@ -176,7 +176,8 @@ The benchmark does not run in the release build.
 
 - Motion vectors describe camera motion only. Moving characters and effects
   can leave trails; per-object motion is not reconstructed.
-- DLSS sees the game's motion-blurred, 8-bit image. Motion blur off is unverified.
+- DLSS sees the game's motion-blurred, 8-bit image. Motion blur off is unsupported;
+  the user reports that DLSS stops working with it disabled.
 - Low render scales do not guarantee high GPU utilization or an FPS gain.
   The remaining bottleneck has not been isolated.
 - One early Ultra Performance experiment crashed with heap corruption; its

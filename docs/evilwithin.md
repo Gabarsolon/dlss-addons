@@ -26,7 +26,10 @@ Depth is `R24G8`, not reversed, with an infinite far plane. The scene is already
 
 - Only camera motion exists. No per-object velocity pass was found, so moving
   characters have wrong vectors until their draws are replayed.
-- Whether the camera motion pass still runs with motion blur off is untested.
+- The user reports DLSS does not work with motion blur off (2026-12-10).
+  The implementation waits for the camera-motion shader before evaluation.
+  Disabling blur appears to remove that input pass; a blur-off capture has not
+  established whether it is omitted or replaced. Keep motion blur on.
 - DLSS runs at the final post pass, which sees the motion-blurred image.
 
 ## Super Resolution
@@ -238,5 +241,10 @@ It carries version 1.0.0 in the Windows version resource and overlay. Rendering
 and saved-setting defaults match the full standalone build. No vendor binaries
 or user settings are included. `tools/package_release.py` checks x64, retained
 controls, excluded diagnostic strings, exact ZIP membership and payload hashes.
-The exact release binary remains unplayed; prepare a draft and keep this gap
-explicit until gameplay testing, or publish as a pre-release.
+The exact release binary was installed and the user confirmed "works fine" on
+2026-12-10. Its SHA-256 is
+`012fd9f48200be1050735e1daf73ff1ba178cde728387d10e32bf6c4e16c8fd7`.
+Duration and modes were unspecified; this does not establish long-session or
+all-mode stability. The GitHub release promotes these tested bytes unchanged.
+The ZIP's bundled documentation predates this check; current release notes
+record the later confirmation. Nexus publication is handled by the user.
