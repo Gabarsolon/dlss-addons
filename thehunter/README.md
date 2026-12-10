@@ -1,5 +1,7 @@
 # theHunter: Call of the Wild — DLAA / DLSS
 
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1) · [Nexus Mods](https://www.nexusmods.com/thehuntercallofthewild/mods/1253)
+
 DLAA and DLSS Super Resolution for the D3D11 renderer. The v1.0.0 release is a
 single `hunterdlss.addon64`; development builds additionally support hot swapping.
 

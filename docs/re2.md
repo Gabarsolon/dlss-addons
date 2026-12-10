@@ -29,13 +29,34 @@ Laptop, 2560x1440, Steam `dx11_non-rt`, RenoDX HDR `renodx-re2r-nonrt` loaded).
   F9 toggles DLSS as in RE3.
 - Another DLSS mod for RE2 (REFramework plugin `re2r-dlss-fsr4` and its Lua UI)
   must be removed first; two DLSS paths fight over the TAA input.
+
 - **Flicker from one-pixel glints (1.0.1):** at DLAA a single-pixel highlight
   (about 397 in the TAA input, present in one frame only) made DLSS's output
   swing between 328 and 544 around it, and one output block changed by a mean of
   21 between frames. The add-on's **Highlight limit** caps the luminance of the
   colour DLSS reads, so lowering it (20 to 60) stops the flicker; it dims real
   lights above the value. Confirmed in play at DLAA.
-- **Taken from RE3, not checked in RE2:** the bloom composite shader `629a5b35`
-  (the **Bloom** checkbox skips it), the game-option upscale pass `42caa465`, and
-  the cutscene switch (no TAA draw in cutscenes, so Image Quality goes to 100%).
+- **Bloom switch:** shader `629a5b35`, ported from RE3, was user-confirmed working
+  in RE2 on 2026-12-11.
+- **Taken from RE3, not checked in RE2:** the game-option upscale pass `42caa465`
+  and the cutscene switch (the no-TAA-pass heuristic raises Image Quality to 100%).
   See [re3.md](re3.md).
+
+## Release status and latest confirmation
+
+GitHub release `re2-v1.0.1` contains the Highlight limit, Bloom switch, native
+resolution in cutscenes and the game-Image-Quality upscale path. Highlight limit
+at DLAA was user-confirmed. On 2026-12-11 the user also confirmed the Bloom switch
+works in RE2; the mode was not specified. The cutscene option remains untested
+in RE2, although the user reports it worked in RE3. That is not evidence that
+the corresponding RE2 path works. The game-Image-Quality upscale path is also
+unconfirmed separately from the earlier working Performance preset.
+
+For Nexus, use the exact ZIP downloaded from GitHub, without rebuilding or
+repacking it. The verified 1.0.1 ZIP SHA-256 is
+`1446f6a27e41c6f4d78a6f5c21f43f512774a06273fa270d532472e3b1fe02eb`.
+The newer Nexus authoring notes record Bloom's later confirmation; bundled
+documentation predates that report. The Nexus 1.0.1 update is published at
+https://www.nexusmods.com/residentevil22019/mods/3307 (file 9959).
+The API confirms main category and primary status; the security scan was initially
+unverified. The previous 1.0.0 version is no longer the primary download.

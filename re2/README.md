@@ -1,5 +1,7 @@
 # Resident Evil 2 (2019) DLAA and DLSS Super Resolution, DX11 non-RT
 
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1) · [Nexus Mods](https://www.nexusmods.com/residentevil22019/mods/3307)
+
 **Release 1.0.1.** Ported from the Resident Evil 3 add-on (the two games share the
 renderer). See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what has and has not been
 played, and [INSTALL.txt](INSTALL.txt) to install.

@@ -1,6 +1,7 @@
 Game: Resident Evil 2 (2019)
 Version: 1.0.1
-Category suggestion: Visuals / Graphics
+Nexus page: https://www.nexusmods.com/residentevil22019/mods/3307
+Category: Visuals (4)
 Main file: RE2DLSS-1.0.1.zip
 File name: RE2 DX11 DLSS and DLAA 1.0.1
 File description:
@@ -10,7 +11,8 @@ Off-site requirements:
 ReShade with full add-on support: https://reshade.me
 NVIDIA DLSS runtime: https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
 Microsoft Visual C++ Redistributable, x64
-REFramework for the dx11_non-rt branch (render scale presets only)
+REFramework for the dx11_non-rt branch (render scale presets and native cutscene scale option)
 
 Permissions: add-on source is MIT; preserve its license and notices. No vendor runtime or SDK files are bundled.
-No Nexus page has been created or edited. These are ready-to-paste fields.
+Published as the main, primary download. Upload only the exact GitHub ZIP.
+File page: https://www.nexusmods.com/residentevil22019/mods/3307?tab=files&file_id=9959
