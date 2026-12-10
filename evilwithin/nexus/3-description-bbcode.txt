@@ -1,11 +1,12 @@
 [size=4][b]DLAA and DLSS Super Resolution for The Evil Within (2014)[/b][/size]
 Replaces the game's FXAA with NVIDIA DLAA at native resolution, or DLSS Super Resolution at a lower render scale. Implemented as a ReShade add-on for the Windows x64 Direct3D 11 version of the first game.
 
-[b]Version 1.0.0 is being prepared. This page remains a draft.[/b] Development and diagnostic standalone builds have been played; the exact release binary still needs a gameplay check. See the testing scope below.
+[b]Version 1.0.1: Motion Blur OFF now works.[/b] The user confirmed DLAA with blur off in the updated development core. The single-file release uses that rendering path; that exact binary has not been played. See the testing scope below.
 
 [size=4][b]Features[/b][/size]
 [list]
 [*][b]DLAA[/b] at 100% render scale.
+[*][b]Motion Blur OFF support[/b]: camera motion is reconstructed from lighting/fog history when the native blur pass is absent. Motion blur can remain on or off.
 [*][b]DLSS Super Resolution[/b]: Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%, or Custom 33-100%. Engine's own scale leaves the engine's resolution settings in charge.
 [*][b]DLSS model selector[/b], left to DLSS by default.
 [*][b]Sharpness[/b] slider for the DLSS/DLAA output.
@@ -33,7 +34,7 @@ Replaces the game's FXAA with NVIDIA DLAA at native resolution, or DLSS Super Re
 [*]Extract the mod ZIP into the folder containing EvilWithin.exe.
 [*]Put nvngx_dlss.dll in the same folder.
 [*]Disable competing DLSS/FSR add-ons and upscaling injectors. When upgrading from this mod's development build, replace tewdlss.addon64 and remove the old tewdlss_core.dll. Keep tewdlss.ini to preserve your settings.
-[*]Set the game's anti-aliasing to [b]FXAA[/b] and keep [b]Motion Blur ON[/b]. The add-on uses the camera data from its motion pass.
+[*]Set the game's anti-aliasing to [b]FXAA[/b]. [b]Motion Blur may be ON or OFF.[/b] Version 1.0.1 uses lighting/fog camera history when the native motion pass is absent.
 [*]Open ReShade with [b]Home[/b] and select [b]The Evil Within DLSS[/b]. Choose DLAA (100%) or a Super Resolution render scale.
 [/list]
 
@@ -49,20 +50,22 @@ Borderless is optional: first select windowed mode at your desktop resolution. F
 [*]The user played development and diagnostic standalone builds at 2560x1440 output, using DLAA and Super Resolution, including Ultra Performance at 852x479. DLAA/FXAA comparison images and texture detail with mip bias were user-confirmed.
 [*]The rapid RAM-growth fix passed isolated tests and an initial gameplay check. Long sessions remain unverified. There is no automatic add-on shutdown.
 [*][b]Camera motion vectors only.[/b] Moving characters and effects may leave trails.
-[*]DLSS reads a motion-blurred, 8-bit scene. Motion blur off has not been validated.
+[*]DLSS reads the 8-bit scene. With blur off, lighting/fog camera history provides motion. The user confirmed DLAA with blur off after moving the camera briefly; broad mode coverage and long sessions remain unverified.
 [*]Lowering render resolution does not guarantee an FPS gain or full GPU utilization. The remaining bottleneck is unresolved.
 [*]An early low-scale experiment crashed with heap corruption for an unknown reason. Subsequent short runs do not establish that all scale changes are safe.
-[*]The exact release binary, long sessions, repeated scale/model changes, all preset combinations, cutscenes, other GPUs/resolutions, borderless handling, non-default models and HDR interoperability have not been comprehensively verified.
+[*]The exact single-file 1.0.1 binary is unplayed; gameplay validation used the development core. Long sessions, repeated blur/scale/model switching, all presets, cutscenes, other GPUs/resolutions, borderless handling, non-default models and HDR interoperability remain unverified.
+[*]A prior crash while changing motion blur surfaced as corrupted heap state in a game allocation. Its cause is unresolved; this update does not claim to fix it.
 [*]No RenoDX HDR package is included or claimed compatible.
 [/list]
 
 [size=4][b]Troubleshooting[/b][/size]
-If the panel waits for the camera motion pass, turn motion blur on and load a gameplay scene. If the panel is missing, verify ReShade has full add-on support and tewdlss.addon64 is next to EvilWithin.exe.
+If the panel waits for a supported camera/depth pass, load a gameplay scene. The panel reports lighting/fog camera history when the blur-off path is active. If the panel is missing, verify ReShade has full add-on support and tewdlss.addon64 is next to EvilWithin.exe.
 For reports include [b]tewdlss.log[/b], [b]tewdlss-loader.log[/b], [b]ReShade.log[/b], GPU, driver, output resolution, render scale, motion-blur setting and reproduction steps. If memory grows rapidly, exit the game.
 
 [size=4][b]Uninstall[/b][/size]
 Close the game and remove tewdlss.addon64. Optionally remove tewdlss.ini and the add-on's logs. Remove nvngx_dlss.dll only if no other mod needs it. ReShade is separate and can be removed through its installer.
 
 [size=4][b]Source and credits[/b][/size]
-[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] under the MIT license. ReShade by crosire; DLSS by NVIDIA. This software contains source code provided by NVIDIA Corporation.
+[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] under the MIT license.
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1]GitHub release 1.0.1[/url]. ReShade by crosire; DLSS by NVIDIA. This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Tango Gameworks, Bethesda or NVIDIA. Play offline.

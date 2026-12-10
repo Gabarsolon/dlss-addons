@@ -1,22 +1,17 @@
 Game: The Evil Within (2014)
 Page: https://www.nexusmods.com/theevilwithin/mods/76
-Version: 1.0.0 (prepared release candidate)
-Existing category: Miscellaneous (2)
-Main file: TEWDLSS-1.0.0.zip
-File name: The Evil Within DLSS and DLAA 1.0.0
+Version: 1.0.1
+Category: Miscellaneous (2)
+Main file: TEWDLSS-1.0.1.zip
+File name: The Evil Within DLSS and DLAA 1.0.1 - Motion Blur OFF
 File category: main
 Primary mod manager download: true
 Update mod version: true
 File description:
-DLAA and DLSS Super Resolution for The Evil Within (2014), DX11. Install beside EvilWithin.exe with ReShade full add-on support and nvngx_dlss.dll. Set FXAA and motion blur ON. Release candidate; see tested limits.
+DLAA and DLSS Super Resolution with Motion Blur OFF support. Requires ReShade full add-on support and nvngx_dlss.dll. Set FXAA; blur may be on or off. Preserve tewdlss.ini when upgrading. See testing scope.
 
-Off-site requirements:
-ReShade with full add-on support: https://reshade.me
-NVIDIA DLSS runtime: https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
-Microsoft Visual C++ Redistributable, x64: https://aka.ms/vs/17/release/vc_redist.x64.exe
-
-Permissions: add-on source is MIT; preserve the license and notices.
-No vendor runtime, SDK files, game shader bytecode or user INI is bundled.
-Upload the exact GitHub ZIP and verify SHA-256. Keep this page unpublished.
-The API cannot publish the page or confirm the summary, primary flag and scan
-status reliably; check those on the website before manual publication.
+Upload the exact GitHub ZIP and compare SHA-256. No vendor binaries are bundled.
+Off-site requirements: https://reshade.me
+https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+https://aka.ms/vs/17/release/vc_redist.x64.exe
+Permissions: MIT; preserve license and notices.

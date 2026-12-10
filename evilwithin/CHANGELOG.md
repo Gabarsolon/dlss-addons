@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 — 2026-12-11
+
+- Support motion blur OFF through lighting/fog camera history on the GPU.
+- Preserve the native motion path when available and reset history across gaps,
+  source changes and size changes. The overlay/log identifies the motion source.
+- User-confirmed in the development core; exact single-file package unplayed.
+- No settings reset and no change to the requested jitter/Particle clarity defaults.
+
 ## 1.0.0 — 2026-12-10
 
 - Initial DLAA and DLSS Super Resolution package for The Evil Within (2014).

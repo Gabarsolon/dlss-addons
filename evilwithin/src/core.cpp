@@ -54,16 +54,21 @@ void log(const char *format, ...)
 #endif
 #include "dlss.h"
 #include "cvar.h"
+#include "camera_fallback.h"
 
 namespace {
 
 constexpr uint32_t kMotionShaderHash = 0x8a6aaa58;
+constexpr uint32_t kLightingCameraHash = 0x72a43206;
+constexpr uint32_t kFogCameraHash = 0x654b240e;
 constexpr uint32_t kCompositeShaderHash = 0x11e93968;
 constexpr uint32_t kFxaaShaderHash = 0x8757b6da;
 constexpr uint32_t kFinalShaderHash = 0xb95da120; // stretches the finished image to the screen
 
 std::mutex g_mutex; // engine and shader cache; draws arrive from deferred contexts too
 dlss::Engine g_engine;
+camera_fallback::Camera g_fallback_camera;
+unsigned g_motion_source = 0; // 1 native blur pass, 2 lighting/fog camera history
 std::wstring g_ini;
 bool g_enabled = true, g_jitter = true, g_hotkeys = true;
 #ifdef TEW_RELEASE
@@ -352,13 +357,22 @@ void snapshot_before_effects(ID3D11DeviceContext *ctx)
 	release(ps);
 }
 
-void prepare_motion(ID3D11DeviceContext *ctx)
+void prepare_motion(ID3D11DeviceContext *ctx, bool fallback = false)
 {
 	ID3D11Buffer *camera = nullptr;
 	ID3D11ShaderResourceView *depth = nullptr;
-	ctx->PSGetConstantBuffers(0, 1, &camera);
-	ctx->PSGetShaderResources(0, 1, &depth);
-	if (camera != nullptr && depth != nullptr)
+	if (fallback)
+	{
+		if (!g_fallback_camera.ready(g_frame)) return;
+		depth = g_fallback_camera.depth;
+		depth->AddRef();
+	}
+	else
+	{
+		ctx->PSGetConstantBuffers(0, 1, &camera);
+		ctx->PSGetShaderResources(0, 1, &depth);
+	}
+	if ((camera != nullptr || fallback) && depth != nullptr)
 	{
 		ID3D11Resource *resource = nullptr;
 		depth->GetResource(&resource);
@@ -376,8 +390,15 @@ void prepare_motion(ID3D11DeviceContext *ctx)
 				const bool upscale = g_out_width > desc.Width && g_out_height > desc.Height;
 				if (guard && g_engine.ensure(ctx, desc.Width, desc.Height, upscale ? g_out_width.load() : desc.Width,
 					upscale ? g_out_height.load() : desc.Height, g_model) &&
-					g_engine.prepare(ctx, camera, depth, shift))
+					(!fallback || g_fallback_camera.pack(ctx, g_frame)) &&
+					g_engine.prepare(ctx, fallback ? g_fallback_camera.packed : camera, depth, shift))
 				{
+					const unsigned source = fallback ? 2 : 1;
+					if (g_motion_source != source || (fallback && !g_fallback_camera.history(g_frame)))
+						g_engine.last_eval = ~0ull;
+					if (g_motion_source != source)
+						log("Motion source: %s", fallback ? "lighting/fog camera history (blur independent)" : "native camera-motion pass");
+					g_motion_source = source;
 					g_motion_frame = g_frame;
 					if (g_before_frame == g_frame && g_scene_color != nullptr && g_clarity > 0)
 					{
@@ -536,10 +557,26 @@ bool handle_draw(command_list *cmd_list, uint32_t count, uint32_t instances)
 	ctx->PSGetShader(&ps, nullptr, nullptr);
 	const uint32_t hash = shader_hash(ps);
 	release(ps);
+	if (hash == kLightingCameraHash || hash == kFogCameraHash)
+	{
+		const std::lock_guard<std::mutex> lock(g_mutex);
+		if (g_fallback_camera.current_frame != g_frame)
+		{
+			ID3D11Buffer *camera = nullptr;
+			ID3D11ShaderResourceView *depth = nullptr;
+			ctx->PSGetConstantBuffers(0, 1, &camera);
+			ctx->PSGetShaderResources(0, 1, &depth);
+			g_fallback_camera.record(ctx, camera, depth, g_frame);
+			release(camera); release(depth);
+		}
+	}
 	if (hash == kMotionShaderHash)
 		prepare_motion(ctx);
-	else if (hash == kCompositeShaderHash && g_motion_frame == g_frame && g_done_frame != g_frame)
-		evaluate(ctx);
+	else if (hash == kCompositeShaderHash && g_done_frame != g_frame)
+	{
+		if (g_motion_frame != g_frame) prepare_motion(ctx, true);
+		if (g_motion_frame == g_frame) evaluate(ctx);
+	}
 	else if (hash == kFinalShaderHash && g_engine.sr() && g_motion_frame == g_frame && g_done_frame != g_frame)
 		evaluate_final(ctx);
 	else if (hash == kFxaaShaderHash && (g_done_frame == g_frame || (g_engine.sr() && g_motion_frame == g_frame)))
@@ -766,6 +803,10 @@ void on_present(effect_runtime *runtime)
 #endif
 
 	const bool active = g_enabled && g_done_frame == g_frame;
+	{
+		const std::lock_guard<std::mutex> lock(g_mutex);
+		g_fallback_camera.finish_frame(g_frame);
+	}
 	++g_frame;
 	{
 		// Bias only while Super Resolution renders below the output size.
@@ -860,6 +901,8 @@ void reset_targets()
 	g_scene_depth = nullptr;
 	g_shift_x = 0;
 	g_shift_y = 0;
+	g_fallback_camera.clear();
+	g_motion_source = 0;
 	release(g_scene_color);
 	g_engine.release_feature();
 }
@@ -874,6 +917,8 @@ void on_destroy_device(device *owner)
 	const std::lock_guard<std::mutex> lock(g_mutex);
 	if (g_engine.device == reinterpret_cast<ID3D11Device *>(owner->get_native()))
 	{
+		g_fallback_camera.clear();
+		g_motion_source = 0;
 		release(g_scene_color);
 		g_engine.stop();
 	}
@@ -882,7 +927,7 @@ void on_destroy_device(device *owner)
 void draw_overlay(effect_runtime *)
 {
 #ifdef TEW_RELEASE
-	ImGui::TextUnformatted("Version 1.0.0");
+	ImGui::TextUnformatted("Version 1.0.1");
 #endif
 #ifdef TEW_MEMORY_DIAGNOSTICS
 	ImGui::TextUnformatted("Memory diagnostic build (tewdlss-memory.csv)");
@@ -914,8 +959,10 @@ void draw_overlay(effect_runtime *)
 		else if (g_motion_frame + 2 >= g_frame)
 			ImGui::TextUnformatted("Waiting: the final post-processing pass was not seen.");
 		else
-			ImGui::TextUnformatted("Waiting: no camera motion pass. Turn motion blur on and load a scene.");
+			ImGui::TextUnformatted("Waiting: no supported camera/depth pass. Load a scene.");
 	}
+	if (g_enabled && g_motion_source == 2 && g_motion_frame + 2 >= g_frame)
+		ImGui::TextUnformatted("Motion: lighting/fog camera history (works with blur off)");
 	ImGui::TextUnformatted("Set the game's anti-aliasing to FXAA.");
 	if (g_rs_enable.valid() && g_rs_x.valid() && g_rs_y.valid())
 	{
@@ -1009,7 +1056,7 @@ bool start(const tew::Host *host)
 #ifndef TEW_RELEASE
 	capture::g_host = &copy;
 #else
-	log("The Evil Within DLSS 1.0.0 release build, PID %lu", GetCurrentProcessId());
+	log("The Evil Within DLSS 1.0.1 release build, PID %lu", GetCurrentProcessId());
 #endif
 	g_ini = std::wstring(host->dir) + L"\\tewdlss.ini";
 	const auto read = [](const wchar_t *key, int fallback) {
@@ -1045,6 +1092,8 @@ void stop()
 	for (int i = 0; i < 200 && g_border_busy; ++i)
 		Sleep(10);
 	const std::lock_guard<std::mutex> lock(g_mutex);
+	g_fallback_camera.clear();
+	g_motion_source = 0;
 	release(g_scene_color);
 	g_engine.stop();
 }

@@ -1,4 +1,4 @@
-The Evil Within (2014) - DLAA and DLSS Super Resolution 1.0.0
+The Evil Within (2014) - DLAA and DLSS Super Resolution 1.0.1
 Windows x64, Direct3D 11. Not for The Evil Within 2.
 
 Requirements
@@ -19,7 +19,8 @@ Install
 5. Disable competing DLSS/FSR add-ons or upscaling injectors. If upgrading from
    this mod's development build, replace tewdlss.addon64 and remove the old
    tewdlss_core.dll. Keep tewdlss.ini to preserve your settings.
-6. In the game's graphics options choose Anti-Aliasing: FXAA, Motion Blur: ON.
+6. In the game's graphics options choose Anti-Aliasing: FXAA. Motion Blur may
+   be ON or OFF; 1.0.1 reconstructs motion from lighting/fog when blur is off.
 7. Open ReShade with Home and select The Evil Within DLSS.
    Choose DLAA (100%) for native resolution, or a Super Resolution render scale.
 
@@ -40,17 +41,17 @@ Enable hotkeys ON. Saved settings in tewdlss.ini take precedence.
 
 Known limits and testing
 Camera motion only: moving objects and effects can leave trails. DLSS runs
-after motion blur on an 8-bit image. Motion blur OFF is not supported.
+on an 8-bit image. With blur OFF, camera motion comes from lighting/fog history.
 Low resolution does not guarantee an FPS gain or full GPU utilization.
 An initial in-game run supported the rapid-memory-growth fix, but long sessions
 are unverified. An earlier low-scale experiment crashed for an unknown reason.
-The user installed the exact release binary and confirmed it works on 2026-12-10.
-That is a basic gameplay check, with duration and mode coverage unspecified.
+The user confirmed DLAA with blur OFF in the new development core on 2026-12-11.
+The exact 1.0.1 single-file package is unplayed; gameplay testing used the development core.
 See RELEASE_NOTES.md for the full testing scope.
 
 Troubleshooting
-If the overlay waits for the camera motion pass, turn motion blur on and load
-a gameplay scene. If the panel is missing, check ReShade has full add-on support
+If the overlay waits for a supported camera/depth pass, load a gameplay scene.
+The panel identifies lighting/fog camera history when using the blur-off path. If the panel is missing, check ReShade has full add-on support
 and tewdlss.addon64 is next to EvilWithin.exe. For DLSS errors, check the runtime
 is installed and include tewdlss.log, tewdlss-loader.log and ReShade.log in reports.
 If memory keeps growing rapidly, exit the game. There is no automatic shutdown.

@@ -1,3 +1,1 @@
-Planned tag: evilwithin-v1.0.0
-https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.0
-Prepared as a draft; this public tag URL is not live until publication.
+https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1
