@@ -1,8 +1,8 @@
 Game: Resident Evil 2 (2019)
-Version: 1.0.0
+Version: 1.0.1
 Category suggestion: Visuals / Graphics
-Main file: RE2DLSS-1.0.0.zip
-File name: RE2 DX11 DLSS and DLAA 1.0.0
+Main file: RE2DLSS-1.0.1.zip
+File name: RE2 DX11 DLSS and DLAA 1.0.1
 File description:
 DLAA and DLSS Super Resolution ReShade add-on for the DX11 non-RT branch. Extract beside re2.exe, get nvngx_dlss.dll separately, set Anti-Aliasing to TAA. With RenoDX HDR use Borderless at desktop resolution. See the description for tested limits.
 

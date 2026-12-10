@@ -1,5 +1,9 @@
 DLAA and DLSS Super Resolution for the Steam `dx11_non-rt` branch of Resident Evil 2 (2019), DirectX 11. Ported from the Resident Evil 3 add-on; the game shares its TAA shader.
 
+**New in 1.0.1**
+- Highlight limit slider (stops one-pixel glints flickering at DLAA and in Super Resolution; default practically off), Bloom checkbox, Native resolution in cutscenes (needs REFramework), Super Resolution with the game's own Image Quality option; the Keep particles sharp option is gone.
+- Tested in RE2: the Highlight limit at DLAA. Not confirmed in RE2: the Bloom checkbox, the cutscene switch and the game-Image-Quality upscale pass (their shader hashes come from RE3).
+
 **What it does**
 - DLAA, and DLSS Super Resolution with Quality, Balanced, Performance and Ultra Performance presets (presets need REFramework and the included script).
 - DLSS model selector, sharpness, optional extra jitter (off by default), texture mip bias while upscaling (with a choice of which samplers it applies to).

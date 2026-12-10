@@ -11,6 +11,8 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 2 (2019) through a ReShade 
 [*]Optional extra jitter, off by default, with a strength slider.
 [*]Texture mip bias while upscaling, so fences and fine textures keep their detail.
 [*]Lens distortion is applied after DLSS, and the game's sharpening pass is skipped while upscaling.
+[*][b]Bloom[/b] switch, and a [b]Highlight limit[/b] slider that caps one-pixel glints so they stop flickering (practically off by default).
+[*][b]Native resolution in cutscenes[/b]: cutscenes have no TAA pass, so DLSS cannot run there; Image Quality goes to 100% while one plays (needs REFramework).
 [*]Works alongside the RenoDX HDR add-on and REFramework.
 [/list]
 
@@ -57,6 +59,6 @@ Close the game and delete re2dlaa.addon64, re2dlaa.ini, re2dlaa.log and reframew
 
 [size=4][b]Source and credits[/b][/size]
 [url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
-[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.0]GitHub release[/url].
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1]GitHub release[/url].
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Capcom or NVIDIA. Play offline.

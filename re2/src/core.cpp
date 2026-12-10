@@ -37,6 +37,7 @@ bool g_flip_jitter = false;
 bool g_keep_taa = false; // development: let the game's TAA run while upscaling
 bool g_remove_jitter = true;
 float g_sharpness = 0;
+float g_highlight_limit = 1000; // luminance ceiling of the game's TAA input while upscaling; 0 is off
 unsigned g_model = 0;
 // The game's effect mask (its TAA input t0, written by particle shaders): DLSS bias mask, so particles keep their detail.
 bool g_particle_mask = false;
@@ -62,6 +63,8 @@ bool g_extra_jitter = false;
 float g_extra_strength = 1.0f;
 unsigned g_scale_frames = 0;
 bool g_script_alive = false;
+bool g_cutscene_native = true; // no TAA draw (cutscene, menu): ask the game for 100% Image Quality
+bool g_cutscene = false;
 uint64_t g_last_taa = ~0ull;
 uint64_t g_upscale_seen = ~0ull;
 uint64_t g_sr_prepared = ~0ull;
@@ -78,7 +81,12 @@ std::map<std::pair<uint32_t, uint32_t>, DrawCount> g_draw_counts;
 
 constexpr uint32_t kTaaShader = 0xddfad309;
 // Below 100% Image Quality: a bilinear copy of the finished frame to screen size, before the HUD.
+// Adds the upsampled bloom (half size, t0) onto the frame; skipping this draw removes bloom. Hash taken from RE3.
+constexpr uint32_t kBloomShader = 0x629a5b35;
 constexpr uint32_t kUpscaleShader = 0xaff99b25;
+// When the game's own Image Quality option sets the scale (no REFramework script) the upscale is this later,
+// final pass instead (after tone mapping and HUD); its source is slot t0 instead of t1. Hash taken from RE3.
+constexpr uint32_t kUpscaleShaderFinal = 0x42caa465;
 
 void log(const char *format, ...)
 {
@@ -245,7 +253,7 @@ void exchange_scale()
 	const unsigned long long now = GetTickCount64();
 	if (FILE *f = _wfopen((data + L"\\re2dlaa_scale.txt").c_str(), L"w"))
 	{
-		fprintf(f, "%.4f %llu", kScales[g_scale], now);
+		fprintf(f, "%.4f %llu", g_cutscene ? 1.0f : kScales[g_scale], now);
 		fclose(f);
 	}
 	unsigned long long echo = 0;
@@ -334,6 +342,7 @@ bool texture_desc(ID3D11View *view, D3D11_TEXTURE2D_DESC &desc);
 // frame. While upscaling it would sharpen the aliased picture DLSS is about to
 // get, so it becomes a plain copy.
 bool g_skip_sharpening = true;
+bool g_bloom = true;
 ID3D11Resource *g_tonemapped = nullptr; // compared only, never used
 uint64_t g_tonemap_frame = ~0ull;
 uint64_t g_sharpen_skipped_frame = ~0ull;
@@ -617,6 +626,51 @@ void snapshot_before_particles(command_list *cmd)
 	release(resource);
 }
 
+#ifdef RE2_DEV
+// With DLSS off, the capture also records the game's own TAA result: its target is
+// read back at the next draw, once the TAA draw has run (taa_game_out).
+ID3D11Resource *g_taa_out = nullptr;
+void flush_taa_out(ID3D11DeviceContext *ctx)
+{
+	if (g_taa_out == nullptr)
+		return;
+	if (ctx != nullptr && ctx->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+		dump_image(ctx, g_taa_out, L"taa_game_out");
+	release(g_taa_out);
+	g_taa_out = nullptr;
+}
+void queue_taa_out(ID3D11DeviceContext *ctx)
+{
+	ID3D11RenderTargetView *target = nullptr;
+	ctx->OMGetRenderTargets(1, &target, nullptr);
+	if (target == nullptr)
+		return;
+	ID3D11ShaderResourceView *colour = nullptr;
+	ctx->PSGetShaderResources(2, 1, &colour);
+	if (colour != nullptr)
+		dump_view(ctx, colour, L"taa_in");
+	release(colour);
+	flush_taa_out(nullptr);
+	target->GetResource(&g_taa_out);
+	release(target);
+}
+#else
+inline void flush_taa_out(ID3D11DeviceContext *) {}
+#endif
+
+// Bloom switch: the game's bloom chain still runs, only its final add is left out.
+bool skip_bloom(command_list *cmd)
+{
+	if (g_bloom)
+		return false;
+	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
+	ID3D11PixelShader *ps = nullptr;
+	ctx->PSGetShader(&ps, nullptr, nullptr);
+	const bool bloom = ps != nullptr && hash_of(ps) == kBloomShader;
+	release(ps);
+	return bloom;
+}
+
 // Runs DLAA in place of the TAA draw. False leaves the game's own TAA to run.
 bool replace_taa(command_list *cmd)
 {
@@ -629,6 +683,10 @@ bool replace_taa(command_list *cmd)
 		return false;
 
 	g_last_taa = frame();
+#ifdef RE2_DEV
+	if (g_log != nullptr && !g_host.settings->enabled)
+		queue_taa_out(ctx);
+#endif
 	if (!g_host.settings->enabled)
 		return g_status = "off, the game's TAA is running", false;
 	if (ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
@@ -664,7 +722,7 @@ bool replace_taa(command_list *cmd)
 			const float none[2]{};
 			for (int i = 0; i < 2; ++i)
 				g_jitter_max[i] = (std::max)(g_jitter_max[i], std::fabs(g_jitter[i]));
-			g_dlss.pack(ctx, views[2], views[4], views[1], g_remove_jitter ? projection + 2 : none);
+			g_dlss.pack(ctx, views[2], views[4], views[1], g_remove_jitter ? projection + 2 : none, g_highlight_limit);
 			if (g_particle_mask && g_snapshot_frame == frame() && g_snapshot != nullptr && g_snapshot_desc.Width == color.Width &&
 				g_snapshot_desc.Height == color.Height)
 			{
@@ -679,7 +737,7 @@ bool replace_taa(command_list *cmd)
 				// DLSS runs later, on the finished frame: pass this one through unfiltered.
 				dump_view(ctx, views[2], L"taa_in");
 				if (!g_keep_taa)
-					g_dlss.blit(ctx, views[2], target, color.Width, color.Height);
+					g_dlss.blit(ctx, views[2], target, color.Width, color.Height, nullptr, g_highlight_limit);
 				g_sr_prepared = frame();
 				g_dlss_frame = frame();
 				g_render_ratio = static_cast<float>(color.Width) / g_screen_width;
@@ -720,7 +778,8 @@ bool replace_upscale(command_list *cmd)
 	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
 	ID3D11PixelShader *ps = nullptr;
 	ctx->PSGetShader(&ps, nullptr, nullptr);
-	const bool upscale = ps != nullptr && hash_of(ps) == kUpscaleShader;
+	const uint32_t upscale_hash = ps != nullptr ? hash_of(ps) : 0;
+	const bool upscale = upscale_hash == kUpscaleShader || upscale_hash == kUpscaleShaderFinal;
 	release(ps);
 	if (!upscale)
 		return false;
@@ -729,7 +788,7 @@ bool replace_upscale(command_list *cmd)
 		return false;
 
 	ID3D11ShaderResourceView *source = nullptr;
-	ctx->PSGetShaderResources(1, 1, &source);
+	ctx->PSGetShaderResources(upscale_hash == kUpscaleShaderFinal ? 0 : 1, 1, &source);
 	ID3D11RenderTargetView *target = nullptr;
 	ctx->OMGetRenderTargets(1, &target, nullptr);
 	D3D11_TEXTURE2D_DESC color{}, screen{};
@@ -918,6 +977,7 @@ void record_graphics(command_list *cmd, uint32_t vertices, uint32_t instances)
 
 	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
 	flush_pass_dumps(ctx);
+	flush_taa_out(ctx);
 	const bool fullscreen = vertices <= 6 && instances <= 1;
 
 	ID3D11RenderTargetView *rtvs[8] = {};
@@ -1006,7 +1066,7 @@ bool draw(command_list *cmd, uint32_t vertices, uint32_t instances, uint32_t, ui
 	const std::lock_guard lock(g_mutex);
 	auto *ctx = reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native());
 	restore_control(ctx);
-	if (replace_taa(cmd) || replace_upscale(cmd))
+	if (skip_bloom(cmd) || replace_taa(cmd) || replace_upscale(cmd))
 		return true;
 	if (g_sr_prepared == frame() && !g_dlss.failed)
 	{
@@ -1110,6 +1170,7 @@ void finish(ID3D11Device *dev)
 		immediate->Release();
 #ifdef RE2_DEV
 	flush_pass_dumps(nullptr); // releases what is still queued
+	flush_taa_out(nullptr);
 	g_dump_passes = false;
 #endif
 	if (g_log != nullptr)
@@ -1166,7 +1227,13 @@ void present(effect_runtime *runtime)
 		g_mip.kinds.clear();
 	}
 #endif
-	if (++g_scale_frames % 30 == 0)
+	// Cutscenes have no TAA draw, so neither DLAA nor Super Resolution can run there: render at native
+	// size instead of letting the game stretch a low resolution frame.
+	const uint64_t no_taa_frames = g_last_taa == ~0ull ? g_scale_frames : frame() - g_last_taa;
+	const bool cutscene = g_cutscene_native && g_host.settings->enabled && no_taa_frames > 20;
+	const bool changed = cutscene != g_cutscene;
+	g_cutscene = cutscene;
+	if (++g_scale_frames % 30 == 0 || changed)
 		exchange_scale();
 #ifdef RE2_DEV
 	if (g_scale_frames % 300 == 0)
@@ -1174,6 +1241,8 @@ void present(effect_runtime *runtime)
 		log("jitter: extra=%d largest at DLSS %.3f %.3f px (game alone stays within 0.25)", g_extra_jitter, g_jitter_max[0], g_jitter_max[1]);
 		g_jitter_max[0] = g_jitter_max[1] = 0;
 		log("history: evaluations=%u resets=%u", g_dlss.evaluations, g_dlss.resets);
+		log("status: %s%s (screen %u, last TAA %lld frames ago)", g_status, g_cutscene ? " [no TAA pass: native 100%]" : "", g_screen_width,
+			static_cast<long long>(frame() - g_last_taa));
 		g_dlss.evaluations = g_dlss.resets = 0;
 	}
 	if (g_extra_jitter && g_scale_frames % 300 == 0)
@@ -1287,12 +1356,21 @@ void overlay(effect_runtime *)
 		WritePrivateProfileStringW(L"DLAA", L"FixDistortion", g_fix_distortion ? L"1" : L"0", g_ini.c_str());
 	if (g_distortion_frame != ~0ull && frame() - g_distortion_frame < 30)
 		ImGui::Text("Lens distortion moved: %.3f", g_distortion[0]);
+	if (ImGui::Checkbox("Native resolution in cutscenes", &g_cutscene_native))
+		WritePrivateProfileStringW(L"DLAA", L"CutsceneNative", g_cutscene_native ? L"1" : L"0", g_ini.c_str());
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Cutscenes have no TAA pass, so DLSS cannot run there. Needs REFramework. While one plays,\nImage Quality goes to 100% and returns to your Render scale when gameplay resumes.");
+	if (ImGui::Checkbox("Bloom", &g_bloom))
+		WritePrivateProfileStringW(L"DLAA", L"Bloom", g_bloom ? L"1" : L"0", g_ini.c_str());
+	ImGui::SliderFloat("Highlight limit (0 = off)", &g_highlight_limit, 0.0f, 1000.0f, "%.0f", ImGuiSliderFlags_Logarithmic);
+	if (ImGui::IsItemDeactivatedAfterEdit())
+		WritePrivateProfileStringW(L"DLAA", L"HighlightLimit", std::to_wstring(g_highlight_limit).c_str(), g_ini.c_str());
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("Caps the brightness of single-pixel glints before DLSS and the game's bloom\nsee them, which stops them flickering. Try 20 to 60; lower dims real lights.");
 	if (ImGui::Checkbox("Skip game sharpening while upscaling", &g_skip_sharpening))
 		WritePrivateProfileStringW(L"DLAA", L"SkipSharpening", g_skip_sharpening ? L"1" : L"0", g_ini.c_str());
 	if (g_sharpen_skipped_frame != ~0ull && frame() - g_sharpen_skipped_frame < 30)
 		ImGui::TextUnformatted("Game sharpening skipped.");
-	if (ImGui::Checkbox("Keep particles sharp (game effect mask)", &g_particle_mask))
-		WritePrivateProfileStringW(L"DLAA", L"ParticleMask", g_particle_mask ? L"1" : L"0", g_ini.c_str());
 	const bool seen = g_last_taa != ~0ull && frame() - g_last_taa < 60;
 	ImGui::Text("Status: %s", seen ? g_status : "waiting for the game's TAA pass (set Anti-Aliasing to TAA)");
 	if (g_dlss.failed)
@@ -1340,7 +1418,11 @@ bool start(const re2::Host *host)
 	g_mip_offset = std::clamp(static_cast<float>(_wtof(offset)), -1.5f, 0.5f);
 	g_fix_distortion = GetPrivateProfileIntW(L"DLAA", L"FixDistortion", 1, g_ini.c_str()) != 0;
 	g_skip_sharpening = GetPrivateProfileIntW(L"DLAA", L"SkipSharpening", 1, g_ini.c_str()) != 0;
-	g_particle_mask = GetPrivateProfileIntW(L"DLAA", L"ParticleMask", 0, g_ini.c_str()) != 0;
+	g_bloom = GetPrivateProfileIntW(L"DLAA", L"Bloom", 1, g_ini.c_str()) != 0;
+	g_cutscene_native = GetPrivateProfileIntW(L"DLAA", L"CutsceneNative", 1, g_ini.c_str()) != 0;
+	wchar_t limit[32];
+	GetPrivateProfileStringW(L"DLAA", L"HighlightLimit", L"1000", limit, 32, g_ini.c_str());
+	g_highlight_limit = std::clamp(static_cast<float>(_wtof(limit)), 0.0f, 1000.0f);
 	g_mip_target = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"DLAA", L"MipBiasTarget", 0, g_ini.c_str())), 0, 2);
 	log("Core started");
 	return true;
