@@ -1,9 +1,10 @@
 # The Evil Within (2014) DLAA and Super Resolution
 
-**Release 1.0.0.** [Download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.0).
-The user installed the exact release binary and confirmed it works. Keep
-**FXAA and Motion Blur ON**; blur off is unsupported. See [INSTALL.txt](INSTALL.txt)
-and [RELEASE_NOTES.md](RELEASE_NOTES.md) for setup and tested limits.
+**Release 1.0.1.** [Download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1).
+**Motion Blur OFF is now supported.** The user confirmed the new development
+core runs DLAA with blur off; the exact single-file package has not been played.
+Keep the game's anti-aliasing set to **FXAA**. See [INSTALL.txt](INSTALL.txt) and
+[RELEASE_NOTES.md](RELEASE_NOTES.md) for setup and tested limits.
 
 ## Install
 
@@ -15,7 +16,7 @@ ReShade, the DLSS runtime and SDK files are not included.
 
 With the game closed, extract the release ZIP next to `EvilWithin.exe` and
 place `nvngx_dlss.dll` there too. Install ReShade for Direct3D 10/11/12.
-Set the game's anti-aliasing to **FXAA** and keep **motion blur on**.
+Set the game's anti-aliasing to **FXAA**. Motion blur may be on or off.
 Open ReShade with Home, then **The Evil Within DLSS**. Choose **DLAA (100%)**
 or a Super Resolution render scale. F8 toggles the add-on.
 
@@ -28,7 +29,7 @@ before installing; do not keep two active copies of this add-on.
 |---|---|
 | Colour | 8-bit input of the final post pass (after motion blur, before grain and grading) |
 | Depth | The game's scene depth |
-| Motion | Camera only, from the matrices of the game's camera motion pass. Moving characters have none |
+| Motion | Camera only: native camera-motion pass when present, otherwise lighting/fog camera history. Moving characters have none |
 | Jitter | **Extra jitter** is on by default at 100% strength and shifts the scene geometry viewport by under a pixel |
 
 **Sharpness** (off by default) sharpens the DLAA output, before grain and
@@ -53,8 +54,8 @@ less on earlier frames there and blends the current frame back in; 0 turns it of
 - **Borderless window**: drops the window frame and moves it to the monitor's top left.
   Keeps the client size; set the game's resolution to the desktop's. Untested.
 
-In the game set anti-aliasing to **FXAA** (its pass is skipped while DLAA runs)
-and leave motion blur **on** (the motion vectors come from its pass).
+In the game set anti-aliasing to **FXAA** (its pass is skipped while DLAA runs).
+Version 1.0.1 accepts motion blur on or off. Version 1.0.0 required it on.
 
 ## Defaults
 
@@ -79,8 +80,24 @@ These apply to a new INI or a missing setting. Existing saved choices take prece
 
 ## Development install
 
+### Motion blur off support
+
+Version 1.0.1 reconstructs camera motion from lighting/fog
+camera history when the motion-blur pass is absent. Keep the game's FXAA selected;
+Motion Blur can remain off. The overlay reports **Motion: lighting/fog camera
+history** when that path is active. The native camera-motion pass is preferred
+when present. First use, missed camera frames, source changes and resolution
+changes reset temporal history.
+
+The user confirmed the hot-swapped development core runs DLAA with blur off.
+The shader math passed isolated D3D11 software and NVIDIA hardware checks.
+The exact single-file 1.0.1 package remains unplayed; gameplay testing used the development core.
+It does not establish a fix for the crash reported while changing motion blur.
+
+### Build and hot reload
+
 The public package is built with `build_release.bat`, then
-`python tools\package_release.py`. Output is in `build/release/1.0.0/`.
+`python tools\package_release.py`. Output is in `build/release/1.0.1/`.
 This uses the same rendering path as the standalone build below, but compiles
 out F11 captures, development inversion controls, draw diagnostics, benchmark
 file polling and memory CSV diagnostics. F8 and Enable hotkeys remain available.
@@ -176,8 +193,9 @@ The benchmark does not run in the release build.
 
 - Motion vectors describe camera motion only. Moving characters and effects
   can leave trails; per-object motion is not reconstructed.
-- DLSS sees the game's motion-blurred, 8-bit image. Motion blur off is unsupported;
-  the user reports that DLSS stops working with it disabled.
+- DLSS reads the 8-bit scene. With motion blur enabled it receives the blurred
+  image; blur off uses lighting/fog camera history. That path is initially
+  user-confirmed at DLAA; long sessions and broad mode coverage remain unverified.
 - Low render scales do not guarantee high GPU utilization or an FPS gain.
   The remaining bottleneck has not been isolated.
 - One early Ultra Performance experiment crashed with heap corruption; its

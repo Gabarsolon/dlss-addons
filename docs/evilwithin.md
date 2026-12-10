@@ -248,3 +248,74 @@ Duration and modes were unspecified; this does not establish long-session or
 all-mode stability. The GitHub release promotes these tested bytes unchanged.
 The ZIP's bundled documentation predates this check; current release notes
 record the later confirmation. Nexus publication is handled by the user.
+
+### Motion blur off investigation (2026-12-10)
+
+The user requested blur-off support and installed the hot-swappable development
+loader/core. No blur-off rendering fix has been installed yet. F11 captures are
+manual and work even when the DLAA checkbox is off.
+
+Existing blur-on capture 8 has other camera sources: point lighting `7378d1c2`,
+fullscreen lighting `72a43206`, and fog `654b240e`. Their pixel constant buffer
+contains the inverse view-projection rows at bytes 16-79 and camera origin at
+80-95. In that capture the latter two passes' inverse matrices match the native
+camera-motion pass exactly. Inverting these rows reconstructs the native
+projection basis within 4.3e-7. This suggests a fallback using the previous
+frame's camera, but does not establish that these passes survive blur off or
+validate temporal reprojection during motion. A blur-off capture is still needed.
+
+After installing the development build, the game crashed; the user thinks it
+happened after disabling motion blur. Logs confirm one core load and a successful
+DLAA evaluation before the crash, with no new capture directory. Offline analysis
+of the saved Windows crash dump shows an access violation in
+`ntdll!RtlpLowFragHeapAllocFromContext` while a game worker allocates memory.
+That is evidence of corrupted heap state, not attribution of the corrupting
+write. There is no add-on frame on that faulting stack; this does not exclude
+earlier add-on corruption. An older December 9 dump instead faults directly in
+an older core, so it is not the same demonstrated failure.
+
+After the crash, the saved game setting is `r_lpp_CameraBlur "0"` and the add-on
+INI has `Enabled=0`. Leave those choices intact and obtain the next manual capture
+from a fresh blur-off launch rather than repeatedly toggling the setting live.
+No engine data, game configuration or rendering code was changed as a speculative
+crash fix. Crash evidence stays in ignored local build output.
+
+#### Blur-off capture and experimental fallback (2026-12-11)
+
+Manual capture 9 was taken with DLAA and Motion Blur off. In all three frames,
+`8a6aaa58` is absent, while `72a43206`, `654b240e`, the composite, FXAA and final
+blit remain. Lighting and fog have identical inverse matrices and origins. Both
+use the full-resolution scene depth copy at pixel t0, even though lighting's
+output viewport is half resolution. This confirms the missing input pass as the
+reason the old integration never evaluates with blur off.
+
+The experimental core copies one lighting/fog camera constant buffer per enabled
+frame, retains two camera buffers and one current depth SRV, and reconstructs
+motion at the composite only if the native camera-motion pass was absent. All
+camera work stays on the immediate context/GPU. A one-thread compute shader
+inverts the previous camera-relative inverse matrix into the existing motion
+shader's layout. It uses the origin difference rather than absolute world
+coordinates, avoiding large-world subtraction error. The native motion shader
+is unchanged. Buffer sizes are checked; camera/depth ownership is bounded and
+cleared on resize, device destruction and core stop.
+
+First use, camera gaps, resolution changes and changes between native/fallback
+sources reset history. No history survives a missed camera frame or a device
+reset. The overlay/log identifies the fallback. No engine settings are forced,
+and the earlier setting-change heap crash remains unexplained.
+
+The core and all four HLSL strings compile. An isolated helper exercised 16
+synthetic camera sequences on WARP and NVIDIA hardware, including translation,
+rotation, nonzero jitter, frame gaps, resolution changes and alternating source
+constant-buffer sizes. It checked the packed camera against NumPy inversion,
+the actual structured-buffer-to-constant-buffer GPU copy and the unchanged
+motion shader's full output against an independent CPU projection reference.
+Maximum packed error was 4.77e-7; maximum motion error was 6.68e-6 pixels. The
+D3D11 debug layer was unavailable, so those runs do not claim debug-layer checks.
+The user enabled the hot-swapped core with blur off and confirmed "DLAA runs
+with blur off" after being asked to move the camera briefly. The log identified
+lighting/fog history and evaluation at 2560x1440. A later log also showed
+852x479 to 2560x1440 evaluation; that SR image quality is not separately confirmed.
+The user explicitly requested official (non-pre-release) publication of 1.0.1 on
+both platforms. The exact single-file package remains unplayed, and the notes
+retain that distinction; no long-session or setting-change crash fix is claimed.

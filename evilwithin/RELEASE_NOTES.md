@@ -1,66 +1,50 @@
-# The Evil Within DLSS 1.0.0
+# The Evil Within DLSS 1.0.1 — Motion blur off support
 
-**Release 1.0.0.** The user installed the exact release binary and confirmed
-that it works on 2026-12-10. This is a basic gameplay confirmation; duration
-and mode coverage were not specified.
+The user confirmed DLAA with Motion Blur OFF in the new
+hot-swapped development core. The exact single-file package has not been played.
 
-**Required game settings: FXAA and Motion Blur ON.** DLSS/DLAA does not currently
-work with motion blur off.
+## New in 1.0.1
 
-DLAA and DLSS Super Resolution for The Evil Within (2014), Windows x64,
-Direct3D 11, through ReShade with full add-on support.
+- **Motion Blur OFF now works.** When the native camera-motion pass is absent,
+  camera matrices and scene depth come from the existing lighting/fog passes.
+- Retains previous-frame camera data on the GPU and reconstructs motion at the
+  final composite. No CPU readback or forced motion-blur setting.
+- Prefers the original native camera-motion pass when it is present.
+- Resets history after missing camera frames, source changes and size changes.
+- Overlay and log identify the motion source. Existing saved settings and the
+  requested defaults are preserved: Extra jitter ON at 100%, Particle clarity OFF.
 
-- Native DLAA, Quality, Balanced, Performance, Ultra Performance and Custom
-  render scales, plus the engine's own scale.
-- DLSS model selection with the default left to DLSS, output sharpness,
-  optional Particle clarity and texture mip bias during upscaling.
-- Extra jitter defaults to on at 100%; Particle clarity and Sharpness default
-  to off. Existing settings are preserved.
-- F8 toggle and persistent Enable hotkeys control.
-- Optional borderless window and Disable vsync controls.
-- Single `tewdlss.addon64`; no development core DLL or test file polling.
-  Capture tools, jitter inversion tests and memory CSV diagnostics are excluded.
-- Includes the shader-lifetime fix for rapid RAM growth and a separate fix for
-  unchanged, clamped sampler bias retaining references. No automatic shutoff.
+Keep the game's anti-aliasing set to **FXAA**. Motion blur may be on or off.
+Install the single `tewdlss.addon64` with the game closed; keep `tewdlss.ini`.
+ReShade with full add-on support and `nvngx_dlss.dll` are separate downloads.
 
-## Testing evidence
+## Validation
 
-The user played development and diagnostic standalone builds with DLAA and Super
-Resolution at 2560x1440 output, including an Ultra Performance input of 852x479.
-The user confirmed the earlier sampler-hook performance improvement and supplied
-DLAA/FXAA comparison images. Texture detail with mip bias at Ultra Performance
-was also user-confirmed. F8-off tests still had the add-on installed.
+The blur-off capture showed the native camera-motion shader absent in all three
+frames, with identical camera matrices still available in lighting and fog.
+The new core was hot-swapped successfully; the user confirmed "DLAA runs with
+blur off" after being asked to enable it and move the camera briefly. The log
+confirmed lighting/fog camera history and successful DLSS evaluation at 2560x1440.
+A later log also recorded evaluation at 852x479 to 2560x1440; its image quality
+has not been separately confirmed.
 
-The shader-lifetime fix passed isolated reference/lifetime tests and an NVIDIA
-D3D11 test using the installed ReShade DLL. In an initial gameplay check,
-private memory dropped by approximately 342 MiB over 58 seconds while DLSS
-continued evaluating. The user reported the former runaway no longer appeared.
-This supports the fix in that observed session, not a long-session guarantee.
-
-The latest diagnostic overlay was captured in game showing DLAA at 2560x1440,
-Extra jitter at 100% and Particle clarity at 0. The release build removes test
-tools but uses the same rendering code. After installing the exact release
-binary, the user confirmed "works fine". Long-session stability and untested
-modes remain unverified.
-
-The ZIP and add-on are the same tested files staged on Nexus. The bundled docs
-were written before this gameplay check; this dated confirmation supersedes
-their earlier release-candidate/unplayed status.
+An isolated D3D11 helper passed 16 synthetic camera/motion cases on WARP and the
+NVIDIA GPU, including rotation, translation, nonzero jitter, missing frames,
+resolution changes and different source-buffer sizes. It exercised the actual
+GPU copies and unchanged motion shader; maximum motion error against an
+independent CPU reference was below 0.000007 pixels. The D3D11 debug layer was
+unavailable. The release build and all four HLSL shaders compile.
 
 ## Known limits
 
-- Camera-only motion vectors; moving characters and effects may ghost.
-- DLSS reads the motion-blurred 8-bit scene. Use FXAA and keep motion blur on.
-  The user reports that DLSS does not work with motion blur off; it is unsupported.
-- The remaining FPS/GPU-utilization limit is unresolved. The earlier standalone
-  build did not improve FPS over the development loader in the user's test.
-- One early low-scale experiment crashed with heap corruption; the cause remains
-  unknown. Do not treat subsequent short runs as proof that all switching is safe.
-- Long sessions, repeated scale/model changes, all preset combinations,
-  cutscenes, other resolutions/GPUs, borderless handling, non-default DLSS models
-  and HDR compatibility have not been comprehensively verified.
-- Another add-on using ReShade 6.8's global pipeline-destruction listener could
-  still trigger the callback accumulation; this fix removes our subscription.
+- Camera-only motion vectors: moving characters/effects can ghost.
+- The 8-bit input and existing post-processing order are unchanged.
+- Long sessions, repeated blur/scale/model switching, all quality presets,
+  cutscenes, other resolutions/GPUs and HDR interoperability remain unverified.
+- A prior crash while changing motion blur surfaced as corrupted heap state in
+  a game allocation. Its cause is unresolved; this update does not claim to fix it.
+- The previous memory-growth workaround remains included. Long-session stability
+  and the remaining FPS/GPU-utilization bottleneck are not established.
 
-See [INSTALL.txt](INSTALL.txt). ReShade and `nvngx_dlss.dll` are separate downloads.
-No vendor runtime, SDK files, game shader bytecode or user INI is bundled.
+No capture tools, benchmark polling, vendor runtimes, SDK files, game shader
+bytecode or user configuration is bundled. See [INSTALL.txt](INSTALL.txt).

@@ -43,7 +43,7 @@ def main():
     # Stable ZIP metadata makes unchanged inputs produce identical uploads.
     with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as package:
         for name, path in files.items():
-            item = zipfile.ZipInfo(name, (2026, 12, 10, 0, 0, 0))
+            item = zipfile.ZipInfo(name, (2026, 12, 11, 0, 0, 0))
             item.compress_type = zipfile.ZIP_DEFLATED
             item.external_attr = 0o100644 << 16
             package.writestr(item, path.read_bytes())

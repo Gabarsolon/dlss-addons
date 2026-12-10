@@ -192,7 +192,7 @@ void overlay(effect_runtime *runtime) {
 }
 extern "C" __declspec(dllexport) const char *NAME = "The Evil Within DLSS";
 #ifdef TEW_RELEASE
-extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA and DLSS Super Resolution for The Evil Within (2014), version 1.0.0.";
+extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA and DLSS Super Resolution for The Evil Within (2014), version 1.0.1.";
 #else
 extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA development loader for The Evil Within.";
 #endif
