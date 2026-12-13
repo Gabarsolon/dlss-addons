@@ -15,11 +15,14 @@ def blob_text(blob):
 
 
 failed = 0
-for name, text in re.findall(r'(k\w+)\[\] = R"\((.*?)\)";', source, re.S):
-    entry = re.search(r'\b(\w*main\w*|vs|ps)\s*\(', text)
-    entry = entry[1] if entry else 'main'
-    profile = 'gs_5_0' if 'maxvertexcount' in text else 'cs_5_0' if 'numthreads' in text else 'vs_5_0' if entry == 'vs' or ('SV_VertexID' in text and 'SV_Target' not in text) else 'ps_5_0'
-    data = text.encode()
+programs = dict(re.findall(r'(k\w+)\[\] = R"\((.*?)\)";', source, re.S))
+# One string can supply several entry points. Check the same combinations as the engine.
+entries = re.findall(r'\bcompile\(\s*(k\w+),\s*"(\w+)",\s*"(\w+)"', source)
+unchecked = programs.keys() - {name for name, _, _ in entries}
+if not entries or unchecked:
+    raise SystemExit(f'Missing shader entry points: {sorted(unchecked)}')
+for name, entry, profile in entries:
+    data = programs[name].encode()
     code, errors = ctypes.c_void_p(), ctypes.c_void_p()
     result = compiler.D3DCompile(data, len(data), None, None, None, entry.encode(), profile.encode(), 0, 0,
                                  ctypes.byref(code), ctypes.byref(errors))
@@ -27,6 +30,6 @@ for name, text in re.findall(r'(k\w+)\[\] = R"\((.*?)\)";', source, re.S):
         failed += 1
         print(name, profile, entry, 'FAILED', blob_text(errors) if errors else hex(result & 0xffffffff))
     else:
-        print(name, profile, 'ok')
+        print(name, entry, profile, 'ok')
 print('failed', failed)
 raise SystemExit(1 if failed else 0)

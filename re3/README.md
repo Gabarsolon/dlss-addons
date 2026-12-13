@@ -1,8 +1,8 @@
 # Resident Evil 3 (2020) DLAA, DX11 non-RT
 
-**Pre-release 0.1.1.** DLAA and Super Resolution at Performance have been played
-briefly on one PC. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for what is not
-confirmed, and [INSTALL.txt](INSTALL.txt) to install.
+**Pre-release 0.1.3.** Tested in the development build at 2560x1440 with
+RenoDX HDR. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for limitations and
+[INSTALL.txt](INSTALL.txt) for setup.
 
 Target: the Steam `dx11_non-rt` branch, with ReShade (full add-on support). It
 must work together with REFramework and RenoDX HDR (`renodx-re3-nonrt`).
@@ -14,15 +14,25 @@ Anti-Aliasing to **TAA**. Image Quality 100% gives DLAA; a lower value gives
 DLSS Super Resolution to screen size. Keep FidelityFX CAS off when RenoDX is
 used. Do not run it together with another DLSS add-on.
 
-In the ReShade overlay: **DLSS** (F9), **Render scale** (Game setting, DLAA, Quality,
+In the ReShade overlay: **DLSS** (F8 or F9), **Render scale** (Game setting, DLAA, Quality,
 Balanced, Performance, Ultra Performance; needs REFramework and
-`reframework\autorun\re3dlaa.lua`), **DLSS model** (default: DLSS's own choice), **Sharpness** (0 to 1, default 0), **Apply lens distortion
+`reframework\autorun\re3dlaa.lua`), **DLSS model** (default: DLSS's own choice), **Bloom** (on by default, controls both the game's bloom and the narrow glow around reconstructed lights),
+**Native resolution in cutscenes** (on; cutscenes have no TAA pass, so DLSS cannot run there: Image
+Quality goes to 100% while one plays and returns to the Render scale afterwards; needs REFramework),
+**Highlight limit** (default 1000, the maximum: practically no limit; 0 = off; caps the luminance of the colour DLSS reads (DLAA) or the game's TAA input
+(Super Resolution) to reduce flicker from one-pixel glints. Low values can dim lights),
+**Sharpness** (0 = off, 1 = strong, default 0; sharpens luminance with limited overshoot and protects HDR lights to preserve their colour and glow), **Apply lens distortion
 after DLSS** (on), **Skip game sharpening while upscaling** (on; the game's
 sharpen pass, or RenoDX's RCAS in its place, becomes a copy in Super Resolution
 only, so its slider does nothing there), **Extra jitter** (off by default, strength
 0 to 1), **Texture mip bias** (on; only while upscaling: log2(render / screen)
 plus **Extra mip bias**, default -0.5) and
-**Enable hotkeys** (F9 and F11).
+**Enable hotkeys** (F8, F9 and development capture keys).
+
+**Mip bias applies to** defaults to **Repeating trilinear only** to avoid
+missing reflections seen with broader sampler settings. Upgrades keep a saved
+selection. If you never changed the dropdown, the new default applies automatically.
+Texture mip bias remains enabled by default and only affects Super Resolution.
 
 ## How it works
 
@@ -31,7 +41,8 @@ the same target, so post effects, HUD and RenoDX tone mapping run as before.
 
 | DLSS input | Source |
 |---|---|
-| Colour | TAA slot t2, linear HDR, before post; auto exposure |
+| Colour | DLAA: TAA slot t2, linear HDR before post. SR: the processed frame at the game's upscale |
+| Exposure | DLAA: the game's TAA exposure, automatic fallback if unavailable. SR: fixed 1, because game exposure has already been applied |
 | Depth | t1, reversed |
 | Motion | t4, previous minus current NDC in G and B; the projection jitter is removed |
 | Jitter | `SceneInfo.projElement[0].zw` of the TAA draw; the game uses about +-0.25 px |
@@ -44,9 +55,12 @@ would no longer match depth and motion. While upscaling, the add-on clears the
 distortion bit of that draw (`CBControl.cPassEnabled`) and applies the same warp
 to the DLSS output.
 
-Below 100% the TAA draw copies its input unfiltered, post effects run at render
+Below 100% the TAA draw passes through individual samples, post effects run at render
 size, and DLSS replaces the colour of the game's bilinear upscale (`aff99b25`),
-before the HUD. Known limits: post effects see the aliased jittered picture,
+before the HUD. When the game writes depth unconditionally, the add-on writes
+the same depth alongside the final colour in one draw. Super Resolution
+supplies unit exposure to DLSS, preserving
+already-exposed lights instead of estimating exposure again. Known limits: post effects see the aliased jittered picture,
 the mip bias reaches only anisotropic
 and wrapping trilinear pixel samplers, and the game's jitter is only about +-0.25 px.
 
@@ -56,6 +70,18 @@ and wrapping trilinear pixel samplers, and the game's jitter is only about +-0.2
 the jitter given to DLSS stay matched. It applies only while DLSS runs.
 Opaque geometry is not visible to ReShade draw events, so a viewport offset
 would not work. It reaches the renderer (measured); its visible gain is small.
+
+When the game's exposure is available, both modes soften extreme HDR peaks
+before bloom. Nearby pixels of a similar colour let bright signs and lit
+surfaces stay brighter than isolated glints. DLAA does this after reconstruction
+and sharpening. SR does it on the original samples before post effects.
+The **Highlight limit** slider adds a separate manual ceiling. Setting it to 0
+disables the manual ceiling only.
+
+With **Bloom** enabled, the add-on also restores a narrow halo around bright
+lights after reconstruction, even at Sharpness 0. This runs before the HUD
+in DLAA and on the usual SR path. It skips the alternate upscale pass that
+already includes the HUD.
 
 ## Known game limitation
 
@@ -86,5 +112,8 @@ Set `SDK` (ReShade, ImGui 1.92.5, NGX), then:
 ## Capture
 
 F11 records the rendering metadata of three frames into `re3dlaa_capture\` next
-to `re3.exe`. The folder holds game shader bytecode: keep it out of git.
+to `re3.exe`. It also saves the raw colour, packed DLSS inputs and native exposure
+buffer; with DLAA off it saves the game's TAA input and output for a settled
+baseline. Readbacks briefly stall rendering and the files can be large.
+The folder holds game shader bytecode: keep it out of git.
 **Enable hotkeys** in the ReShade overlay turns F11 off.

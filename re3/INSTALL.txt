@@ -1,4 +1,4 @@
-Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.1 (pre-release)
+Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.3 (pre-release)
 For the Steam "dx11_non-rt" branch running in DirectX 11 only.
 
 Requirements
@@ -21,8 +21,10 @@ Install
 Use
 Open ReShade (Home), Add-ons, RE3 DLSS. Pick a Render scale: DLAA, Quality,
 Balanced, Performance or Ultra Performance ("Game setting" follows the in-game
-Image Quality). F9 switches DLSS off and on; "Enable hotkeys" disables F9.
-Settings are saved in re3dlaa.ini.
+Image Quality). F8 or F9 toggles DLSS. Disable both with "Enable hotkeys".
+Settings are saved in re3dlaa.ini. Keep that file when updating.
+Mip bias applies to defaults to Repeating trilinear only. If you previously
+chose another target, change it in the overlay if reflections are missing.
 
 RenoDX HDR (renodx-re3-nonrt) can be used at the same time. Keep the game's
 FidelityFX CAS off. While upscaling, the add-on skips the sharpening pass, so

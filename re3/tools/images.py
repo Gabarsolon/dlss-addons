@@ -12,8 +12,17 @@ def load(path):
             e, m = bits >> mantissa, bits & ((1 << mantissa) - 1)
             return np.where(e == 0, m / (1 << mantissa) * 2.0 ** -14, (1 + m / (1 << mantissa)) * 2.0 ** (e.astype(np.float32) - 15))
         return np.dstack([small(v & 0x7ff, 6), small((v >> 11) & 0x7ff, 6), small(v >> 22, 5)]).astype(np.float32)
+    if fmt == 61:  # R8_UNORM, shown as grey; also returns the raw plane for statistics
+        plane = rows[:, :w].astype(np.float32) / 255.0
+        return np.repeat(plane[..., None], 3, axis=2)
     if fmt == 10:  # R16G16B16A16_FLOAT
         return rows[:, :w * 8].copy().view(np.float16).reshape(h, w, 4)[..., :3].astype(np.float32)
+    if fmt == 34:  # R16G16_FLOAT, packed DLSS motion (signed pixel units)
+        motion = rows[:, :w * 4].copy().view(np.float16).reshape(h, w, 2).astype(np.float32)
+        return np.dstack((motion, np.zeros((h, w), np.float32)))
+    if fmt == 41:  # R32_FLOAT, packed reversed depth
+        depth = rows[:, :w * 4].copy().view(np.float32).reshape(h, w)
+        return np.repeat(depth[..., None], 3, axis=2)
     raise ValueError(f'format {fmt}')
 
 def png(path, rgb):

@@ -22,6 +22,7 @@ spending an evening on a symptom that has been seen.
 | Sun shadows flicker | The same, in the shadow lookup | AC Syndicate |
 | Fence gaps flicker | Depth correction extrapolated across a one-pixel gap to the far plane | Watch Dogs |
 | Distant lights flicker in depth of field | The game's DOF blurs the jittered input | Watch Dogs |
+| Neon loses its glow with native DLAA | DLSS's independent exposure estimate suppressed bright emissive detail; supplying the game's checked HDR exposure restored the glow in play | RE3 |
 | Label in the HUD flickers | A mask lookup in render coordinates, HUD drawn at screen size | Watch Dogs |
 | Grid pattern on a surface | Went away with jitter off; suspected the same depth reads (the depth correction was not separately checked against it) | Watch Dogs |
 
