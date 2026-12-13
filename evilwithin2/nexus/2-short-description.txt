@@ -1,0 +1,1 @@
+Adds DLAA and DLSS Super Resolution to The Evil Within 2 through ReShade. Test version 0.1.0. Requires an NVIDIA RTX GPU.

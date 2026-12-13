@@ -16,6 +16,7 @@ nothing.
 | [re3.md](re3.md) | Resident Evil 3 (DX11 non-RT): TAA inputs, lens distortion, low-scale game limit |
 | [re2.md](re2.md) | Resident Evil 2 (DX11 non-RT): port of the RE3 add-on, RenoDX fullscreen gray screen |
 | [evilwithin.md](evilwithin.md) | The Evil Within: camera motion, DLAA/SR, virtual-texture mip bias and ReShade callback memory growth |
+| [evilwithin2.md](evilwithin2.md) | The Evil Within 2: TAA replacement, render scale, volumetric light, SSAO edges, performance |
 
 How sure to be: a line is **confirmed** when a person saw it in the running game
 or a measurement shows it. **Suspected** means reasoned or seen once. Where the

@@ -12,6 +12,7 @@ game's own colour, depth and motion vectors.
 | Resident Evil 3 (2020), DX11 non-RT | [re3](re3) | [re3-v0.1.4](https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.1.4) (pre-release) | [Nexus Mods](https://www.nexusmods.com/residentevil32020/mods/1671) |
 | Resident Evil 2 (2019), DX11 non-RT | [re2](re2) | [re2-v1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1) | [Nexus Mods](https://www.nexusmods.com/residentevil22019/mods/3307) |
 | The Evil Within (2014) | [evilwithin](evilwithin) | [evilwithin-v1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1) | [Nexus Mods](https://www.nexusmods.com/theevilwithin/mods/76) |
+| The Evil Within 2 (2017) | [evilwithin2](evilwithin2) | [evilwithin2-v0.1.0](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin2-v0.1.0) (pre-release) | [Nexus Mods](https://www.nexusmods.com/theevilwithin2/mods/43) |
 
 Each folder has its own requirements, install steps and known issues. All need an
 NVIDIA RTX card, ReShade with full add-on support and `nvngx_dlss.dll` from

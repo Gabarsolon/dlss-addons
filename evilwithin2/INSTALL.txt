@@ -1,0 +1,37 @@
+The Evil Within 2 (2017) - DLAA and DLSS Super Resolution 0.1.0 (test version)
+Windows x64, Direct3D 11. Not for The Evil Within (2014).
+
+Requirements
+- NVIDIA RTX graphics card and a current driver.
+- ReShade WITH FULL ADD-ON SUPPORT (tested with 6.8.0): https://reshade.me
+- nvngx_dlss.dll from NVIDIA's DLSS repository (not included):
+  https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+- Microsoft Visual C++ Redistributable, x64:
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+
+Install
+1. Close the game.
+2. Install ReShade with full add-on support for TEW2.exe, choosing
+   Direct3D 10/11/12. No shader preset is needed.
+3. Extract this ZIP into the folder containing TEW2.exe.
+4. Put nvngx_dlss.dll in that same folder.
+5. Disable other DLSS/FSR add-ons or upscaling injectors.
+6. In the game's graphics options set anti-aliasing to TAA.
+7. Press Home, open "The Evil Within 2 DLSS" and choose a mode.
+
+Use
+F8 toggles DLSS/DLAA. "Enable hotkeys" at the bottom of the panel disables it.
+Defaults: DLAA, model Default, Sharpening 0%, Keep sparks bright ON,
+Extra jitter ON at 100%.
+
+Known limits
+See README.md: speed cost at high frame rates, slightly brighter SSAO shading
+with Extra jitter, and what has not been tested.
+
+Uninstall
+Close the game and remove tew2dlss.addon64. Optionally remove tew2dlss.ini,
+tew2dlss.log and tew2dlss-loader.log.
+
+Play offline. Not affiliated with Tango Gameworks, Bethesda or NVIDIA.
+This software contains source code provided by NVIDIA Corporation.
+Source (MIT): https://github.com/Gabarsolon/dlss-addons

@@ -1,0 +1,42 @@
+[size=4][b]DLAA and DLSS Super Resolution for The Evil Within 2[/b][/size]
+Replaces the game's TAA with NVIDIA DLAA at native resolution, or DLSS Super Resolution from a lower render resolution. A ReShade add-on for the Windows x64 Direct3D 11 game.
+
+[b]Version 0.1.0 is a test version.[/b] It was tested on one PC (RTX 5060 Laptop, 1440p, Steam version).
+
+[size=4][b]Features[/b][/size]
+[list]
+[*][b]DLAA[/b] and [b]DLSS Super Resolution[/b]: Quality, Balanced, Performance, Ultra Performance.
+[*]Bloom and tone mapping run at full resolution after DLSS.
+[*][b]DLSS model selector[/b], left to DLSS by default.
+[*][b]Sharpening[/b] slider.
+[*][b]Extra jitter[/b] for finer detail, on by default.
+[*][b]Keep sparks bright[/b] for small particles DLSS would dim.
+[*][b]F8[/b] toggle and a persistent [b]Enable hotkeys[/b] option.
+[/list]
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]NVIDIA RTX graphics card.
+[*][url=https://reshade.me]ReShade[/url] with full add-on support.
+[*]nvngx_dlss.dll from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA/DLSS[/url] (not included).
+[*][url=https://aka.ms/vs/17/release/vc_redist.x64.exe]Microsoft Visual C++ Redistributable x64[/url].
+[/list]
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Close the game.
+[*]Install ReShade with full add-on support for TEW2.exe (Direct3D 10/11/12).
+[*]Put tew2dlss.addon64 and nvngx_dlss.dll next to TEW2.exe.
+[*]Set the game's anti-aliasing to TAA.
+[*]Press Home, open "The Evil Within 2 DLSS" and choose a mode.
+[/list]
+
+[size=4][b]Known limits[/b][/size]
+[list]
+[*]At high frame rates the cost is large: in one Performance-mode scene at 1440p on an RTX 5060 Laptop, 200 FPS with TAA and 108 FPS with DLSS.
+[*]With the game's SSAO and Extra jitter on, some objects near the screen edges look a little brighter. Turn off either to avoid it.
+[*]Balanced and Ultra Performance, and flames and smoke, have not been rechecked since the last changes.
+[/list]
+
+Play offline. Source (MIT): [url=https://github.com/Gabarsolon/dlss-addons]github.com/Gabarsolon/dlss-addons[/url]
+Not affiliated with Tango Gameworks, Bethesda or NVIDIA.

@@ -1,0 +1,17 @@
+Game: The Evil Within 2
+Page: https://www.nexusmods.com/theevilwithin2/mods/43
+Version: 0.1.0
+Category: Miscellaneous
+Main file: TEW2DLSS-0.1.0.zip
+File name: The Evil Within 2 DLSS 0.1.0 (test version)
+File category: main
+Primary mod manager download: true
+Update mod version: true
+File description:
+DLAA and DLSS Super Resolution, test version. Requires ReShade full add-on support and nvngx_dlss.dll. Set the game's anti-aliasing to TAA.
+
+Upload the exact GitHub ZIP and compare SHA-256. No vendor binaries are bundled.
+Off-site requirements: https://reshade.me
+https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+https://aka.ms/vs/17/release/vc_redist.x64.exe
+Permissions: MIT; preserve license and notices.
