@@ -226,7 +226,12 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
   samples a separate opacity map with a bilinear sampler and branches around the
   discard. Covering both (bilinear point-mip opacity samplers, and a branch whose
   whole body is the discard) fixed it, and the user confirmed the result in play.
-  0.1.4 ships this as the default (target 3). Its in-game cost is unmeasured.
+  0.1.4 ships this as the default (target 3). Cost, measured
+  after the release (RTX 5060 Laptop, 2560x1440, camera still, four 600-frame
+  turns per mode, frame times from a development core), mean frame time off
+  / trilinear / selective: Quality 8.65 / 8.76 / 8.80 ms, Performance 7.51 / 7.45
+  / 7.74 ms. Time in the bind callbacks, summed over threads, was about 0.44 ms a
+  frame for off and trilinear and 1.24 ms for selective (about 6,000 calls).
   F11 now records the mip checkbox, target, bias offset, test sampler mask, scale,
   model and sharpness, plus geometry SRVs, texture flags and sampler settings.
   Development mip-test triggers honour Enable hotkeys. Host API version 4 was
