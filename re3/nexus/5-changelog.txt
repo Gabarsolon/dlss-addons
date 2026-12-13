@@ -1,3 +1,7 @@
+0.1.4 - Selective mip bias
+- New default for Mip bias applies to: Selective material textures. Fine fence openings stay without changing reflections or surface sheen.
+- Updates preserve saved choices.
+
 0.1.3 - Lighting, sharpening and performance
 - Improved neon glow and highlight stability in DLAA and Super Resolution.
 - Reduced SR overhead and improved sharpening around bright lights.

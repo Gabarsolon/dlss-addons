@@ -1,10 +1,10 @@
 Game: Resident Evil 3 (2020)
-Version: 0.1.3
+Version: 0.1.4
 Category suggestion: Visuals / Graphics
-Main file: RE3DLSS-0.1.3.zip
-File name: RE3 DX11 DLSS and DLAA 0.1.3 (pre-release)
+Main file: RE3DLSS-0.1.4.zip
+File name: RE3 DX11 DLSS and DLAA 0.1.4 (pre-release)
 File description:
-Improved neon glow, sharpening and SR performance. Mip bias now defaults to Repeating trilinear only. Saved choices are kept. Requires DX11 non-RT, ReShade with full add-on support and nvngx_dlss.dll. Select TAA in game.
+New default mip mode, Selective material textures: keeps fence detail without changing reflections. Saved choices are kept. Requires DX11 non-RT, ReShade with full add-on support and nvngx_dlss.dll. Select TAA in game.
 
 Off-site requirements:
 ReShade with full add-on support: https://reshade.me

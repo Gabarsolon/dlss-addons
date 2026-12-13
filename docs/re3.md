@@ -185,6 +185,54 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
   Version 0.1.3 defaults to `Repeating trilinear only` (target 2). The
   overlay writes the key only on a selection change. Upgrades with no saved
   target therefore pick up the default. The package does not ship an INI.
+- **Selective mip-bias investigation after 0.1.3:** the user confirmed that the
+  first sampler/resource classifier improved fences, but still changed the sheen
+  on the truck and the black garbage bag beside the bicycle. Protecting reflection
+  resources alone was insufficient. Captured resource bindings show material
+  samplers shared between BaseMetalMap, NormalRoughnessMap and
+  AlphaTranslucentOcclusionSSSMap. Treating every static 2D texture as a candidate
+  also affects material lighting inputs. These observations identify a limitation
+  of the first classifier. They do not prove which draw produced every reported
+  visual difference.
+  The revised fourth target creates a private pixel shader for supported alpha
+  tests. Recognised opacity reads use separate sampler slots in a duplicated
+  calculation before the last discard. Native registers retain their original
+  samples and continue to feed all material outputs. Only discard uses the
+  duplicated result. This also avoids changing packed metalness, translucency,
+  occlusion and SSS values. BaseMetalMap colour is left alone because it also
+  influences metallic reflections. Unknown opacity layouts, subroutines, excess
+  register requirements and unsupported operations fall back to the original
+  shader. Driver shader creation must succeed before a rewrite is used.
+  The core retains original shader identity for existing pass detection, restores
+  shaders and samplers on disable/unload and retains sampler variants across
+  settings changes so saved state can be resolved back to its original sampler.
+  Shader bytecode is retained in process for lazy analysis and rewriting. It is
+  never included in the repository or release packages.
+  Offline tests verify changed alpha-test coverage with identical native material
+  and lighting values in the retained pixel, including a shared sampler and
+  packed texture. Original and rewritten shader selection, identity, disable,
+  unload, rebinding retained sampler variants, new bias strength, reset, deferred
+  contexts, command playback and COM ownership pass. All 1,766 captured shader
+  checksums matched recomputation. The first alpha-test rewrite validated 325
+  captured shaders on WARP. Stricter unsupported-operation handling is checked
+  separately. These checks validate the mechanism, and cannot establish the
+  appearance or performance of a particular RE3 material.
+  Local A/B captures covered Balanced at 1484x835 reconstructed to 2560x1440,
+  model K, sharpness 0.5 and extra jitter enabled. Bias was alternated through a
+  development-only trigger and restored to the saved disabled state after each
+  sequence. Captures contain animated light, fire and character changes, so whole
+  image differences do not isolate reflection correctness. Truck/front and bag
+  crops were inspected. The centre fence still lost its diamonds: its shader
+  samples a separate opacity map with a bilinear sampler and branches around the
+  discard. Covering both (bilinear point-mip opacity samplers, and a branch whose
+  whole body is the discard) fixed it, and the user confirmed the result in play.
+  0.1.4 ships this as the default (target 3). Its in-game cost is unmeasured.
+  F11 now records the mip checkbox, target, bias offset, test sampler mask, scale,
+  model and sharpness, plus geometry SRVs, texture flags and sampler settings.
+  Development mip-test triggers honour Enable hotkeys. Host API version 4 was
+  installed once with the game closed. Later revisions were core-only hot swaps.
+  Streaming, RenoDX interaction, shader
+  branching corner cases and real in-game cost still need verification.
 - **Distant circular neon flickers in Ultra Performance:** the user captured
   the issue and suspects the Highlight limit control; DLAA looked fine.
   This association has not been independently verified. In the current core,

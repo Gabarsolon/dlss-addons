@@ -1,6 +1,6 @@
 # Resident Evil 3 (2020) DLAA, DX11 non-RT
 
-**Pre-release 0.1.3.** Tested in the development build at 2560x1440 with
+**Pre-release 0.1.4.** Tested in the development build at 2560x1440 with
 RenoDX HDR. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for limitations and
 [INSTALL.txt](INSTALL.txt) for setup.
 
@@ -29,10 +29,15 @@ only, so its slider does nothing there), **Extra jitter** (off by default, stren
 plus **Extra mip bias**, default -0.5) and
 **Enable hotkeys** (F8, F9 and development capture keys).
 
-**Mip bias applies to** defaults to **Repeating trilinear only** to avoid
-missing reflections seen with broader sampler settings. Upgrades keep a saved
-selection. If you never changed the dropdown, the new default applies automatically.
-Texture mip bias remains enabled by default and only affects Super Resolution.
+**Mip bias applies to** defaults to **Selective material textures**. It applies
+the bias to a separate alpha-test calculation for recognised opacity maps, so
+fine fence openings stay while the game's original samples still supply colour,
+normals, roughness, metalness and other lighting inputs. Shaders without a
+supported alpha-test path keep their original sampling. The fence and the
+reflections were checked in play in one area; the in-game performance cost of
+this mode has not been measured. Upgrades keep a saved selection: pick the new
+mode in the overlay if you changed the dropdown before. Texture mip bias remains
+enabled by default and only affects Super Resolution.
 
 ## How it works
 
@@ -108,6 +113,18 @@ Set `SDK` (ReShade, ImGui 1.92.5, NGX), then:
 `re3dlaa.addon64` is the loader and stays loaded. It reloads
 `re3dlaa_core.dll` within 30 frames of the file changing. Changes to
 `src/loader.cpp` or `src/host.h` need a game restart.
+
+The loader uses host API version 4. Coming from a version 3 development loader,
+install both files with the game closed.
+
+`tools\test_mip_bias.bat` builds and runs offline D3D11 WARP tests using generated
+shaders and textures. These check selection, binding order, mode changes, reset,
+unload and reference ownership. A rendered pixel checks that finer alpha sampling
+changes the discard decision while colour and lighting outputs retain the game's
+original mip values. Passing a local shader directory also checks DXBC checksums
+and creates rewritten shaders on WARP for driver validation, without writing game
+bytecode or disassembly into the repository. These checks do not replace testing
+fences and reflections in RE3.
 
 ## Capture
 

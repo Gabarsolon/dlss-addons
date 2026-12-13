@@ -57,7 +57,7 @@ void try_load() {
     const auto *next = get ? get(re3::kVersion, sizeof(re3::Core)) : nullptr;
     if (!next || next->version != re3::kVersion || next->size != sizeof(re3::Core) ||
         !next->start || !next->stop || !next->draw || !next->draw_indexed || !next->dispatch ||
-        !next->indirect || !next->constants || !next->samplers || !next->clear_depth || !next->destroy_device || !next->present || !next->overlay) {
+        !next->indirect || !next->constants || !next->samplers || !next->pipeline || !next->forget_context || !next->clear_depth || !next->destroy_device || !next->present || !next->overlay) {
         FreeLibrary(module); DeleteFileW(copy.c_str()); log("Incompatible core"); return;
     }
     const std::unique_lock gate(g_gate);
@@ -88,6 +88,9 @@ void init_pipeline(device *owner, pipeline_layout, uint32_t count,
         for (size_t j = 0; j < desc->code_size; ++j) shader.hash = (shader.hash ^ bytes[j]) * 16777619u;
 #ifdef RE3_DEV
         shader.bytes.assign(bytes, bytes + desc->code_size);
+#else
+        // The selective mode creates a private shader copy with separate samplers.
+        if (stage == 2) shader.bytes.assign(bytes, bytes + desc->code_size);
 #endif
         const std::lock_guard lock(g_metadata.mutex);
         g_metadata.shaders[handle.handle] = std::move(shader);
@@ -99,15 +102,25 @@ void destroy_pipeline(device *owner, pipeline handle) {
 }
 void bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline handle) {
     if (g_inside || !d3d(cmd->get_device())) return;
-    const std::lock_guard lock(g_metadata.mutex);
-    auto &binding = g_metadata.bindings[cmd->get_native()];
-    if ((stages & pipeline_stage::vertex_shader) != pipeline_stage{}) binding.vs = handle.handle;
-    if ((stages & pipeline_stage::pixel_shader) != pipeline_stage{}) binding.ps = handle.handle;
-    if ((stages & pipeline_stage::compute_shader) != pipeline_stage{}) binding.cs = handle.handle;
+    {
+        const std::lock_guard lock(g_metadata.mutex);
+        auto &binding = g_metadata.bindings[cmd->get_native()];
+        if ((stages & pipeline_stage::vertex_shader) != pipeline_stage{}) binding.vs = handle.handle;
+        if ((stages & pipeline_stage::pixel_shader) != pipeline_stage{}) binding.ps = handle.handle;
+        if ((stages & pipeline_stage::compute_shader) != pipeline_stage{}) binding.cs = handle.handle;
+    }
+    if ((stages & pipeline_stage::pixel_shader) != pipeline_stage{}) {
+        const std::shared_lock gate(g_gate); const Inside inside;
+        if (g_core) g_core->pipeline(cmd, stages, handle);
+    }
 }
 void destroy_command_list(command_list *cmd) {
     if (!d3d(cmd->get_device())) return;
-    const std::lock_guard lock(g_metadata.mutex); g_metadata.bindings.erase(cmd->get_native());
+    {
+        const std::lock_guard lock(g_metadata.mutex); g_metadata.bindings.erase(cmd->get_native());
+    }
+    const std::shared_lock gate(g_gate); const Inside inside;
+    if (g_core) g_core->forget_context(cmd);
 }
 void init_resource(device *owner, const resource_desc &desc, const subresource_data *initial,
     resource_usage, resource resource) {
@@ -198,7 +211,7 @@ bool update_buffer_device(device *owner, const void *data, resource resource, ui
     return replaced || update_buffer(owner, data, resource, offset, size);
 }void push_descriptors(command_list *cmd, shader_stage stages, pipeline_layout layout, uint32_t param,
     const descriptor_table_update &update) {
-    if (g_inside || update.type != descriptor_type::sampler || !d3d(cmd->get_device())) return;
+    if (g_inside || (update.type != descriptor_type::sampler && update.type != descriptor_type::shader_resource_view) || !d3d(cmd->get_device())) return;
     const std::shared_lock gate(g_gate); const Inside inside;
     if (g_core) g_core->samplers(cmd, stages, layout, param, update);
 }

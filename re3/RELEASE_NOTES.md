@@ -1,9 +1,7 @@
-RE3 0.1.3 is a pre-release for the Steam `dx11_non-rt` branch of Resident Evil 3 (2020) running in DirectX 11.
+RE3 0.1.4 is a pre-release for the Steam `dx11_non-rt` branch of Resident Evil 3 (2020) running in DirectX 11.
 
-- Improved neon glow and reduced flicker from bright highlights in DLAA and Super Resolution. Sharpening now preserves the colour of bright lights.
-- Reduced GPU work in Super Resolution by skipping redundant colour writes, combining the final colour and depth draw, and skipping glow calculations in dark areas.
-- **Mip bias applies to** now defaults to **Repeating trilinear only** to help preserve reflections. Existing selections are kept. If you never changed this dropdown, the new default applies automatically.
-- F8 toggles DLSS. F9 still works. The Enable hotkeys checkbox controls both.
+- **Mip bias applies to** has a new mode and default, **Selective material textures**: the texture mip bias now reaches only the alpha-test decision of recognised opacity maps. Fine fence openings stay, and reflections, colour and surface sheen are sampled as the game does.
+- Existing selections are kept. If you changed the dropdown before, pick the new mode in the overlay. If you never changed it, you get it automatically.
 
 **Installation**
 
@@ -11,6 +9,6 @@ Download the ZIP for the REFramework preset script and instructions. Extract bes
 
 **Testing and limits**
 
-Tested with the development build on an RTX 5060 Laptop GPU at 2560×1440 with RenoDX. In one street scene, DLSS Quality averaged 8.20 ms per frame after optimization versus 8.46 ms before. Results vary by scene and GPU. Captures covered DLAA and all four SR presets. The single-file release has not been played yet.
+The fence and reflections were checked in play with the development build on an RTX 5060 Laptop GPU at 2560x1440. Offline D3D11 tests cover sampler selection, restoration and the shader rewrite. The in-game performance cost of the new mode has not been measured, and only a few scenes were checked. The single-file release has not been played yet.
 
-Some effects, distant figures and contact shadows can disappear at low render scales even with the add-on disabled. Quality and Balanced preserve more detail. Other GPUs, resolutions, long sessions and cutscenes need further testing.
+Some effects, distant figures and contact shadows can disappear at low render scales even with the add-on disabled. Quality and Balanced preserve more detail.

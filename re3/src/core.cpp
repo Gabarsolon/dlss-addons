@@ -154,8 +154,9 @@ void log_view(const char *label, UINT slot, ID3D11View *view)
 	{
 		D3D11_TEXTURE2D_DESC d;
 		static_cast<ID3D11Texture2D *>(resource)->GetDesc(&d);
-		fprintf(g_log, "    %s%u res=%p %ux%u fmt=%d mips=%u array=%u samples=%u\n",
-			label, slot, resource, d.Width, d.Height, static_cast<int>(d.Format), d.MipLevels, d.ArraySize, d.SampleDesc.Count);
+		fprintf(g_log, "    %s%u res=%p %ux%u fmt=%d mips=%u array=%u samples=%u bind=0x%x usage=%u misc=0x%x\n",
+			label, slot, resource, d.Width, d.Height, static_cast<int>(d.Format), d.MipLevels, d.ArraySize, d.SampleDesc.Count,
+			d.BindFlags, static_cast<unsigned>(d.Usage), d.MiscFlags);
 	}
 	else
 	{
@@ -202,24 +203,57 @@ void queue_constant_buffers(ID3D11DeviceContext *ctx, char stage)
 
 #include "dlss.h"
 #include "mip_bias.h"
+#include "mip_split.h"
+#include "mip_runtime.h"
 
 namespace {
 
 dlss::Engine g_dlss;
 mip::Cache g_mip;
+mip::ShaderEdits g_mip_edits;
 bool g_mip_enabled = true;
 float g_mip_offset = -0.5f;
-constexpr int kDefaultMipTarget = 2; // Repeating trilinear only
+constexpr int kDefaultMipTarget = 3; // Selective material textures
 int g_mip_target = kDefaultMipTarget;
 float g_render_ratio = 1.0f; // render width over screen width while DLSS upscales
 std::atomic<uint64_t> g_ratio_frame{0};
+#ifdef RE3_DEV
+std::atomic<unsigned> g_mip_test_samplers{0xffff};
+#endif
+
+mip::Plan mip_plan(command_list *cmd)
+{
+	auto plan = g_mip_edits.select(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()),
+		*g_host.metadata, g_mip, g_mip.wants_plan());
+#ifdef RE3_DEV
+	plan.blocked |= std::bitset<16>(g_mip_test_samplers.load() ^ 0xffffu);
+#endif
+	return plan;
+}
+
+void pipeline(command_list *cmd, pipeline_stage, reshade::api::pipeline)
+{
+	if (!g_mip.needs_refresh()) return;
+	g_mip.changed(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()), mip_plan(cmd));
+}
+
+void forget_context(command_list *cmd)
+{
+	g_mip_edits.forget(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()));
+	g_mip.forget(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()));
+}
 
 void samplers(command_list *cmd, shader_stage stages, pipeline_layout, uint32_t, const descriptor_table_update &update)
 {
 	if ((stages & shader_stage::pixel) == shader_stage{} || update.descriptors == nullptr || update.count == 0)
 		return;
+	if (update.type == descriptor_type::shader_resource_view) {
+		if (g_mip.wants_plan()) pipeline(cmd, {}, {});
+		return;
+	}
+	if (update.type != descriptor_type::sampler) return;
 	g_mip.bound(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()), update.binding, update.count,
-		static_cast<const sampler *>(update.descriptors));
+		static_cast<const sampler *>(update.descriptors), mip_plan(cmd));
 }
 
 uint64_t frame() { return g_host.settings->frame.load(); }
@@ -1151,15 +1185,29 @@ void record_graphics(command_list *cmd, uint32_t vertices, uint32_t instances)
 		if (dsv != nullptr)
 			log_view("depth", 0, dsv);
 
-		ID3D11ShaderResourceView *srvs[32] = {};
-		ctx->PSGetShaderResources(0, 32, srvs);
-		for (UINT i = 0; i < 32; ++i)
+		ID3D11ShaderResourceView *srvs[128] = {};
+		ctx->PSGetShaderResources(0, 128, srvs);
+		for (UINT i = 0; i < 128; ++i)
 		{
 			if (srvs[i] == nullptr)
 				continue;
-			if (fullscreen)
-				log_view("t", i, srvs[i]);
+			log_view("t", i, srvs[i]);
+			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+			srvs[i]->GetDesc(&view);
+			fprintf(g_log, "    srv%u dimension=%u selective_material=%u\n", i,
+				static_cast<unsigned>(view.ViewDimension), mip::Cache::material_view(srvs[i]) ? 1u : 0u);
 			srvs[i]->Release();
+		}
+		ID3D11SamplerState *samplers[16]{};
+		ctx->PSGetSamplers(0, 16, samplers);
+		for (UINT i = 0; i < 16; ++i) if (samplers[i]) {
+			D3D11_SAMPLER_DESC desc{};
+			samplers[i]->GetDesc(&desc);
+			fprintf(g_log, "    s%u filter=0x%x address=%u,%u,%u aniso=%u bias=%g minlod=%g maxlod=%g\n",
+				i, static_cast<unsigned>(desc.Filter), static_cast<unsigned>(desc.AddressU),
+				static_cast<unsigned>(desc.AddressV), static_cast<unsigned>(desc.AddressW), desc.MaxAnisotropy,
+				desc.MipLODBias, desc.MinLOD, desc.MaxLOD);
+			samplers[i]->Release();
 		}
 
 		queue_constant_buffers(ctx, 'v');
@@ -1363,6 +1411,16 @@ void present(effect_runtime *runtime)
 #ifdef RE3_DEV
 	// Automated tests: a file named shot.txt in the game folder holds a name; the back buffer is saved as shots\name.bin.
 	{
+		const std::wstring mip_test = std::wstring(g_host.dir) + L"\\re3dlaa_test_mip.txt";
+		if (FILE *f = _wfopen(mip_test.c_str(), L"r")) {
+			int enabled = -1; unsigned mask = 0;
+			if (g_host.settings->hotkeys && fscanf_s(f, "%d %x", &enabled, &mask) == 2 &&
+				(enabled == 0 || enabled == 1) && mask <= 0xffff) {
+				g_mip_enabled = enabled != 0; g_mip_test_samplers = mask;
+				log("mip test enabled=%d sampler_mask=%04x", enabled, mask);
+			}
+			fclose(f); _wremove(mip_test.c_str());
+		}
 		const std::wstring scale_file = std::wstring(g_host.dir) + L"\\re3dlaa_setscale.txt";
 		const std::wstring test_enabled_file = std::wstring(g_host.dir) + L"\\re3dlaa_test_enabled.txt";
 		if(FILE *f=_wfopen(test_enabled_file.c_str(),L"r")) {
@@ -1508,6 +1566,10 @@ void present(effect_runtime *runtime)
 			const resource back = runtime->get_current_back_buffer();
 			const resource_desc desc = runtime->get_device()->get_resource_desc(back);
 			fprintf(g_log, "BACKBUFFER res=%p %ux%u\n", reinterpret_cast<void *>(back.handle), desc.texture.width, desc.texture.height);
+#ifdef RE3_DEV
+			fprintf(g_log, "SETTINGS mip_enabled=%u mip_target=%d mip_offset=%g mip_test_mask=%04x scale=%d model=%u sharpness=%g\n",
+				g_mip_enabled ? 1u : 0u, g_mip_target, g_mip_offset, g_mip_test_samplers.load(), g_scale, g_model, g_sharpness);
+#endif
 		}
 		g_frames_left = 3;
 #ifdef RE3_DEV
@@ -1525,7 +1587,7 @@ void destroy_device(device *owner)
 	if (g_log != nullptr)
 		finish(nullptr);
 	if (reinterpret_cast<ID3D11Device *>(owner->get_native()) == g_dlss.device)
-		g_dlss.stop(), g_mip.clear(), release(g_control_original), release(g_control), release(g_mask_resource), release(g_snapshot_srv), release(g_snapshot);
+		g_dlss.stop(), g_mip_edits.clear(), g_mip.clear(), release(g_control_original), release(g_control), release(g_mask_resource), release(g_snapshot_srv), release(g_snapshot);
 }
 
 void overlay(effect_runtime *)
@@ -1572,7 +1634,7 @@ void overlay(effect_runtime *)
 		ImGui::SliderFloat("Extra mip bias", &g_mip_offset, -1.5f, 0.5f, "%.2f");
 		if (ImGui::IsItemDeactivatedAfterEdit())
 			WritePrivateProfileStringW(L"DLAA", L"MipBiasOffset", std::to_wstring(g_mip_offset).c_str(), g_ini.c_str());
-		if (ImGui::Combo("Mip bias applies to", &g_mip_target, "All material samplers\0Anisotropic only\0Repeating trilinear only\0"))
+		if (ImGui::Combo("Mip bias applies to", &g_mip_target, "All material samplers\0Anisotropic only\0Repeating trilinear only\0Selective material textures\0"))
 			WritePrivateProfileStringW(L"DLAA", L"MipBiasTarget", std::to_wstring(g_mip_target).c_str(), g_ini.c_str());
 		ImGui::Text("Applied now: %.2f", g_mip.bias);
 	}
@@ -1642,7 +1704,7 @@ bool start(const re3::Host *host)
 	g_skip_sharpening = GetPrivateProfileIntW(L"DLAA", L"SkipSharpening", 1, g_ini.c_str()) != 0;
 	g_bloom = GetPrivateProfileIntW(L"DLAA", L"Bloom", 1, g_ini.c_str()) != 0;
 	g_cutscene_native = GetPrivateProfileIntW(L"DLAA", L"CutsceneNative", 1, g_ini.c_str()) != 0;
-	g_mip_target = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"DLAA", L"MipBiasTarget", kDefaultMipTarget, g_ini.c_str())), 0, 2);
+	g_mip_target = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"DLAA", L"MipBiasTarget", kDefaultMipTarget, g_ini.c_str())), 0, 3);
 	log("Core started");
 	return true;
 }
@@ -1656,13 +1718,14 @@ void stop()
 	release(g_mask_resource);
 	release(g_snapshot_srv);
 	release(g_snapshot);
+	g_mip_edits.clear();
 	g_mip.clear();
 	release(g_control_original);
 	release(g_control);
 }
 
 const re3::Core g_api = { re3::kVersion, sizeof(re3::Core), start, stop, destroy_device,
-	draw, draw_indexed, indirect, dispatch, clear_depth, present, overlay, constants, samplers };
+	draw, draw_indexed, indirect, dispatch, clear_depth, present, overlay, constants, samplers, pipeline, forget_context };
 
 }
 

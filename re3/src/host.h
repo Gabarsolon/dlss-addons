@@ -7,9 +7,10 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include "mip_policy.h"
 
 namespace re3 {
-struct Shader { uint32_t hash = 0, stage = 0; std::vector<uint8_t> bytes; };
+struct Shader { uint32_t hash = 0, stage = 0; std::vector<uint8_t> bytes; mip::Plan mip_plan; };
 struct Binding { uint64_t vs = 0, ps = 0, cs = 0; };
 struct Buffer {
     std::vector<uint8_t> bytes;
@@ -36,7 +37,7 @@ struct Host {
 };
 template <reshade::addon_event Event>
 using Callback = typename reshade::addon_event_traits<Event>::decl;
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 4;
 struct Core {
     uint32_t version, size;
     bool (*start)(const Host *);
@@ -51,8 +52,10 @@ struct Core {
     void (*overlay)(reshade::api::effect_runtime *);
     // A constant buffer upload, before it reaches the GPU. True if data was changed.
     bool (*constants)(uint64_t buffer, void *data, size_t size);
-    // Sampler binds only, after the game's own call.
+    // Pixel sampler and SRV binds, after the game's own call.
     Callback<reshade::addon_event::push_descriptors> samplers;
+    Callback<reshade::addon_event::bind_pipeline> pipeline;
+    Callback<reshade::addon_event::destroy_command_list> forget_context;
 };
 using GetCore = const Core *(*)(uint32_t, uint32_t);
 }
