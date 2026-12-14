@@ -1,6 +1,6 @@
 # Resident Evil 3 (2020) DLAA and DLSS, DX12 ray tracing and DX11 non-RT
 
-**Pre-release 0.2.0.** Tested in the development build at 2560x1440 with
+**Pre-release 0.2.1.** Tested in the development build at 2560x1440 with
 RenoDX HDR. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for limitations and
 [INSTALL.txt](INSTALL.txt) for setup.
 

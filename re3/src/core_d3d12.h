@@ -292,6 +292,7 @@ std::mutex g_camera_mutex;
 std::unordered_map<const void *, std::pair<float, float>> g_widened; // address to what was written
 std::atomic<UINT> g_render_width{0}, g_render_height{0};
 std::atomic<uint32_t> g_widened_count{0};
+std::atomic<uint32_t> g_refused_count{0};
 
 float g_jitter_low[2]{}, g_jitter_high[2]{}; // range of the jitter given to DLSS since the last log
 uint32_t g_jitter_frames = 0;
@@ -306,11 +307,28 @@ void log_jitter()
 	}
 	if (++g_jitter_frames < 300)
 		return;
-	log("jitter at %ux%u: x %+.3f..%+.3f y %+.3f..%+.3f px, extra=%d strength=%g, camera buffers widened so far %u",
+	log("jitter at %ux%u: x %+.3f..%+.3f y %+.3f..%+.3f px, extra=%d strength=%g, camera buffers widened so far %u, refused %u",
 		g_engine.width, g_engine.height, g_jitter_low[0], g_jitter_high[0], g_jitter_low[1], g_jitter_high[1],
-		g_extra_jitter, g_extra_strength, g_widened_count.load());
+		g_extra_jitter, g_extra_strength, g_widened_count.load(), g_refused_count.load());
 	g_jitter_frames = 0;
 }
+
+// Whether the first 72 floats still are one camera: viewProjMat must be transposeViewMat times projElement.
+// The game reuses its upload memory, so a small constant buffer can be bound over the start of an old
+// SceneInfo. Its screen size is still there, and widening it would change the small buffer instead: the
+// soft bloom's texel size, seen as light glow jumping sideways for a frame.
+bool whole_camera(const float *v)
+{
+	const auto close = [](float a, float b) { return std::fabs(a - b) < 0.002f; };
+	const float side = v[3] * v[24] + v[7] * v[25] + v[11] * v[26] < 0 ? -1.0f : 1.0f; // clip w is view z or its negative
+	for (int i = 0; i < 3; ++i)
+		if (!close(v[i * 4 + 3], side * v[24 + i]) ||
+			!close(v[i * 4 + 0], v[16 + i] * v[40] + v[24 + i] * v[42]) ||
+			!close(v[i * 4 + 1], v[20 + i] * v[41] + v[24 + i] * v[43]))
+			return false;
+	return std::fabs(v[24] * v[24] + v[25] * v[25] + v[26] * v[26] - 1.0f) < 0.01f;
+}
+
 
 void camera_bound(const descriptor_table_update &update)
 {
@@ -342,6 +360,19 @@ void camera_bound(const descriptor_table_update &update)
 	const auto done = g_widened.find(v);
 	if (done != g_widened.end() && done->second == std::pair<float, float>(camera[42], camera[43]))
 		return;
+	if (!whole_camera(camera))
+	{
+		const uint32_t refused = ++g_refused_count;
+#ifdef RE3_DEV
+		if (refused <= 12 || refused % 500 == 0)
+			log("camera refused %u: starts %g %g %g %g | %g %g %g %g, expected start %g %g . %g", refused, camera[0], camera[1], camera[2], camera[3],
+				camera[4], camera[5], camera[6], camera[7], camera[16] * camera[40] + camera[24] * camera[42],
+				camera[20] * camera[41] + camera[24] * camera[43], camera[24]);
+#else
+		(void)refused;
+#endif
+		return;
+	}
 	if (!widen_jitter(camera, strength))
 		return;
 	memcpy(v, camera, sizeof(camera));
@@ -473,31 +504,38 @@ void take_pictures(ID3D12GraphicsCommandList *list, ID3D12Resource *screen)
 	const float before[2]{ previous[0], previous[1] };
 	previous[0] = g_jitter[0];
 	previous[1] = g_jitter[1];
-	// A burst of consecutive render-size inputs with their jitter, to check offline that the picture
-	// really is offset by the jitter DLSS is told; then the last frame's other pictures.
+	// A burst of consecutive inputs and finished pictures, for jitter checks and to see which side a
+	// flicker is on; then the last frame's other pictures. Every burst gets its own number.
 	static int burst = -1;
 	static std::wstring kind;
 	if (burst < 0)
 	{
 		if (!g_pictures.empty() || !(g_dump_now || (g_dump_play && moving_frames > 240)))
 			return;
-		kind = g_dump_now ? L"now" : L"play";
+		static const unsigned long long session = GetTickCount64() / 1000;
+		static int number = 0;
+		kind = (g_dump_now ? L"now" : L"play") + std::to_wstring(session) + L"_" + std::to_wstring(++number);
 		(g_dump_now ? g_dump_now : g_dump_play) = false;
 		CreateDirectoryW(g_dir.c_str(), nullptr);
 		burst = 0;
 	}
+	if (burst == 0)
+		log("pictures: burst %ls", kind.c_str());
 	log("pictures: frame %d jitter %+.5f %+.5f, frame before %+.5f %+.5f", burst, g_jitter[0], g_jitter[1], before[0], before[1]);
+	log("pictures: frame %d game frame %llu warp=%d (%g %g) sharpening skipped=%d", burst, static_cast<unsigned long long>(frame()),
+		g_warp_frame == frame() ? 1 : 0, g_warp[0], g_warp[1], g_sharpen_skipped_frame == frame() ? 1 : 0);
 	g_picture_wait = 0;
 	wchar_t index[24];
 	swprintf(index, 24, L"_burst%02d.raw", burst);
 	copy_picture(list, g_engine.color.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, kind + index);
+	swprintf(index, 24, L"_final%02d.raw", burst);
+	copy_picture(list, screen, D3D12_RESOURCE_STATE_RENDER_TARGET, kind + index); // what the game gets
 	if (++burst < 16)
 		return;
 	burst = -1;
 	copy_picture(list, g_engine.color.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, kind + L"_input.raw");
 	copy_picture(list, g_engine.motion.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, kind + L"_motion.raw");
 	copy_picture(list, g_engine.output.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kind + L"_output.raw");
-	copy_picture(list, screen, D3D12_RESOURCE_STATE_RENDER_TARGET, kind + L"_final.raw"); // what the game gets
 }
 
 // Called at present, with g_mutex held.

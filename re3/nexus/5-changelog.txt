@@ -1,3 +1,6 @@
+0.2.1 - Glow flicker fix
+- Fixed, DX12 with Extra jitter on: the glow around lights could flicker at random for single frames.
+
 0.2.0 - DirectX 12 ray tracing version
 - New: DLAA and DLSS Super Resolution for the DirectX 12 ray tracing version. One add-on file now covers DX12 and DX11 non-RT.
 - New, DX12 only: Borderless HDR (experimental). Off at every start.

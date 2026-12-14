@@ -324,6 +324,13 @@ Measured on the same PC, with RenoDX HDR and REFramework.
 - **Mip bias applied twice:** ReShade 6.8 sends static samplers through
   `create_sampler` and rebuilds the root signature. Changing them in
   `create_pipeline_layout` as well doubles the bias.
+- **Glow around lights flickering for single frames, at random:** extra jitter wrote into
+  the wrong constant buffer. `SceneInfo` was recognised in the game's upload memory by its
+  screen size at byte 368 and its projection. That memory is reused, so a 16-byte buffer
+  bound over the start of an old `SceneInfo` passed too, and the soft bloom's texel size
+  got the jitter added. Every light's glow moved sideways at once while the lights stayed
+  sharp, already in DLSS's input. Fix: `whole_camera()` requires `viewProjMat` to equal
+  view times projection. Found by comparing 16 consecutive inputs and outputs.
 - **Borderless HDR:** the game drops HDR unless `GetFullscreenState` says fullscreen.
   Answering TRUE to every caller recurses, because DXGI asks itself inside
   `GetContainingOutput`. Only calls returning into ReShade's module (the game's) get

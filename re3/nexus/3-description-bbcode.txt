@@ -2,8 +2,10 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade 
 
 [b]Works with both versions of the game, from one file:[/b] the current DirectX 12 version with ray tracing, and the Steam dx11_non-rt branch in DirectX 11.
 
-[b]Version 0.2.0 (pre-release)[/b]
-Adds the [b]DirectX 12 ray tracing version[/b]: DLAA, DLSS Super Resolution and the same menu as in DirectX 11, plus an experimental [b]Borderless HDR[/b] option.
+[b]Version 0.2.1 (pre-release)[/b]
+Fixes random flicker of the glow around lights on DirectX 12 with Extra jitter on.
+
+Version 0.2.0 added the [b]DirectX 12 ray tracing version[/b]: DLAA, DLSS Super Resolution and the same menu as in DirectX 11, plus an experimental [b]Borderless HDR[/b] option.
 
 [size=4][b]Features[/b][/size]
 [list]
@@ -68,6 +70,6 @@ Close the game and delete re3dlaa.addon64, re3dlaa.ini, re3dlaa.log and reframew
 
 [size=4][b]Source and credits[/b][/size]
 [url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
-[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.2.0]GitHub release[/url].
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.2.1]GitHub release[/url].
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Capcom or NVIDIA. Play offline.
