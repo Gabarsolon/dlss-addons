@@ -1,3 +1,7 @@
+0.2.0 - DirectX 12 ray tracing version
+- New: DLAA and DLSS Super Resolution for the DirectX 12 ray tracing version. One add-on file now covers DX12 and DX11 non-RT.
+- New, DX12 only: Borderless HDR (experimental). Off at every start.
+
 0.1.4 - Selective mip bias
 - New default for Mip bias applies to: Selective material textures. Fine fence openings stay without changing reflections or surface sheen.
 - Updates preserve saved choices.

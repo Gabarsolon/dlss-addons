@@ -1,4 +1,4 @@
-// Stable D3D11 development loader. No game code is modified.
+// Stable D3D11 and D3D12 development loader. No game code is modified.
 #define ImTextureID ImU64
 #include "host.h"
 #include <d3d11.h>
@@ -72,15 +72,19 @@ void try_load() {
     // Accepted DLLs remain mapped until exit; stop releases all GPU ownership.
 #endif
 }
+#include "loader_d3d12.h"
 bool d3d(device *owner) { return owner->get_api() == device_api::d3d11; }
+bool supported(device *owner) { return d3d(owner) || track::is(owner); }
 void init_pipeline(device *owner, pipeline_layout, uint32_t count,
     const pipeline_subobject *objects, pipeline handle) {
-    if (g_inside || !d3d(owner)) return;
+    if (g_inside || !supported(owner)) return;
+    const bool dx12 = track::is(owner);
     for (uint32_t i = 0; i < count; ++i) {
         const auto type = objects[i].type;
         uint32_t stage = type == pipeline_subobject_type::vertex_shader ? 1 :
             type == pipeline_subobject_type::pixel_shader ? 2 : type == pipeline_subobject_type::compute_shader ? 3 : 0;
-        if (!stage) continue;
+        // A D3D12 pipeline holds several shaders; the pixel or compute shader identifies a pass.
+        if (!stage || (dx12 && stage == 1)) continue;
         const auto *desc = static_cast<const shader_desc *>(objects[i].data);
         if (!desc || !desc->code || !desc->code_size) continue;
         const auto *bytes = static_cast<const uint8_t *>(desc->code);
@@ -97,11 +101,13 @@ void init_pipeline(device *owner, pipeline_layout, uint32_t count,
     }
 }
 void destroy_pipeline(device *owner, pipeline handle) {
-    if (!d3d(owner)) return;
+    if (!supported(owner)) return;
     const std::lock_guard lock(g_metadata.mutex); g_metadata.shaders.erase(handle.handle);
 }
 void bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline handle) {
-    if (g_inside || !d3d(cmd->get_device())) return;
+    if (g_inside) return;
+    if (track::is(cmd)) return track::bind_pipeline(cmd, stages, handle);
+    if (!d3d(cmd->get_device())) return;
     {
         const std::lock_guard lock(g_metadata.mutex);
         auto &binding = g_metadata.bindings[cmd->get_native()];
@@ -115,6 +121,7 @@ void bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline handle) {
     }
 }
 void destroy_command_list(command_list *cmd) {
+    if (track::is(cmd)) return track::destroy_command_list(cmd);
     if (!d3d(cmd->get_device())) return;
     {
         const std::lock_guard lock(g_metadata.mutex); g_metadata.bindings.erase(cmd->get_native());
@@ -131,11 +138,14 @@ void init_resource(device *owner, const resource_desc &desc, const subresource_d
     const std::lock_guard lock(g_metadata.mutex); g_metadata.buffers[resource.handle] = std::move(buffer);
 }
 void destroy_resource(device *owner, resource resource) {
+    if (track::is(owner)) return track::unmap(resource);
     if (!d3d(owner)) return;
     const std::lock_guard lock(g_metadata.mutex); g_metadata.buffers.erase(resource.handle);
 }
 void map_buffer(device *owner, resource resource, uint64_t offset, uint64_t size, map_access access, void **data) {
-    if (g_inside || !d3d(owner) || !data || !*data || access == map_access::read_only) return;
+    if (g_inside) return;
+    if (track::is(owner)) return access == map_access::read_only ? void() : track::map(resource, offset, data);
+    if (!d3d(owner) || !data || !*data || access == map_access::read_only) return;
     const std::lock_guard lock(g_metadata.mutex);
     const auto it = g_metadata.buffers.find(resource.handle);
     if (it == g_metadata.buffers.end() || offset >= it->second.bytes.size()) return;
@@ -143,7 +153,9 @@ void map_buffer(device *owner, resource resource, uint64_t offset, uint64_t size
     buffer.size = (std::min)(size, uint64_t(buffer.bytes.size()) - offset);
 }
 void unmap_buffer(device *owner, resource resource) {
-    if (g_inside || !d3d(owner)) return;
+    if (g_inside) return;
+    if (track::is(owner)) return track::unmap(resource);
+    if (!d3d(owner)) return;
     void *mapped = nullptr; size_t mapped_size = 0;
     {
         const std::lock_guard lock(g_metadata.mutex);
@@ -211,23 +223,32 @@ bool update_buffer_device(device *owner, const void *data, resource resource, ui
     return replaced || update_buffer(owner, data, resource, offset, size);
 }void push_descriptors(command_list *cmd, shader_stage stages, pipeline_layout layout, uint32_t param,
     const descriptor_table_update &update) {
-    if (g_inside || (update.type != descriptor_type::sampler && update.type != descriptor_type::shader_resource_view) || !d3d(cmd->get_device())) return;
+    if (g_inside) return;
+    if (track::is(cmd)) {
+        track::push_descriptors(cmd, stages, layout, param, update);
+        // Camera constants, for the extra jitter.
+        if (update.type != descriptor_type::constant_buffer) return;
+        const std::shared_lock gate(g_gate); const Inside inside;
+        if (g_core) g_core->samplers(cmd, stages, layout, param, update);
+        return;
+    }
+    if ((update.type != descriptor_type::sampler && update.type != descriptor_type::shader_resource_view) || !d3d(cmd->get_device())) return;
     const std::shared_lock gate(g_gate); const Inside inside;
     if (g_core) g_core->samplers(cmd, stages, layout, param, update);
 }
-void init_device(device *owner) { if (d3d(owner)) try_load(); }
+void init_device(device *owner) { if (supported(owner)) try_load(); }
 void destroy_device(device *owner) {
-    if (g_inside || !d3d(owner)) return;
+    if (g_inside || !supported(owner)) return;
     const std::shared_lock gate(g_gate, std::try_to_lock); if (!gate.owns_lock()) return;
     const Inside inside; if (g_core) g_core->destroy_device(owner);
 }
 bool draw(command_list *cmd, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
-    if (g_inside || !d3d(cmd->get_device())) return false;
+    if (g_inside || !supported(cmd->get_device())) return false;
     const std::shared_lock gate(g_gate); const Inside inside;
     return g_core && g_core->draw(cmd,a,b,c,d);
 }
 bool draw_indexed(command_list *cmd, uint32_t a, uint32_t b, uint32_t c, int32_t d, uint32_t e) {
-    if (g_inside || !d3d(cmd->get_device())) return false;
+    if (g_inside || !supported(cmd->get_device())) return false;
     const std::shared_lock gate(g_gate); const Inside inside;
     return g_core && g_core->draw_indexed(cmd,a,b,c,d,e);
 }
@@ -237,7 +258,7 @@ bool indirect(command_list *cmd, indirect_command type, resource buffer, uint64_
     return g_core && g_core->indirect(cmd,type,buffer,offset,count,stride);
 }
 bool dispatch(command_list *cmd, uint32_t x, uint32_t y, uint32_t z) {
-    if (g_inside || !d3d(cmd->get_device())) return false;
+    if (g_inside || !supported(cmd->get_device())) return false;
     const std::shared_lock gate(g_gate); const Inside inside;
     return g_core && g_core->dispatch(cmd,x,y,z);
 }
@@ -247,13 +268,13 @@ bool clear_depth(command_list *cmd, resource_view view, const float *depth, cons
     return g_core && g_core->clear_depth(cmd,view,depth,stencil,count,rects);
 }
 void present(effect_runtime *runtime) {
-    if (g_inside || !d3d(runtime->get_device())) return;
+    if (g_inside || !supported(runtime->get_device())) return;
     if (++g_settings.frame % 30 == 1) try_load();
     const std::shared_lock gate(g_gate); const Inside inside;
     if (g_core) g_core->present(runtime);
 }
 void overlay(effect_runtime *runtime) {
-    if (g_inside || !d3d(runtime->get_device())) return;
+    if (g_inside || !supported(runtime->get_device())) return;
     const std::shared_lock gate(g_gate); const Inside inside;
 #ifndef RE3_SINGLE
     ImGui::Text("Development core: %u", g_generation);
@@ -264,7 +285,7 @@ void overlay(effect_runtime *runtime) {
 }
 extern "C" __declspec(dllexport) const char *NAME = "RE3 DLAA";
 #ifdef RE3_SINGLE
-extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA for Resident Evil 3 (DX11, non-RT).";
+extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA for Resident Evil 3 (2020), DX11 and DX12 with ray tracing.";
 #else
 extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA development loader with manual F11 diagnostics.";
 #endif
@@ -283,6 +304,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         HOOK(update_buffer_region,update_buffer_device); HOOK(update_buffer_region_command,update_buffer_command);
         HOOK(draw,draw); HOOK(draw_indexed,draw_indexed); HOOK(draw_or_dispatch_indirect,indirect);
         HOOK(push_descriptors,push_descriptors); HOOK(dispatch,dispatch); HOOK(clear_depth_stencil_view,clear_depth); HOOK(reshade_present,present);
+        track::install();
         reshade::register_overlay("RE3 DLAA",overlay);
     } else if (reason == DLL_PROCESS_DETACH) reshade::unregister_addon(module);
     return TRUE;

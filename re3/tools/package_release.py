@@ -6,12 +6,12 @@ import zipfile
 project = Path(__file__).resolve().parents[1]
 binary = project / 'build/release/re3dlaa.addon64'
 data = binary.read_bytes()
-for marker in ['re3dlaa_core.dll', 'F11 captures', 'Flip jitter sign']:
-    assert marker.encode() not in data, marker
+for marker in ['re3dlaa_core.dll', 'F11 captures', 'Flip jitter sign', 'dx12_%llu', 'dump.play']:
+    assert marker.encode() not in data and marker.encode("utf-16-le") not in data, marker
 for runtime in [b'ucrtbased', b'vcruntime140d', b'msvcp140d']:
     assert runtime not in data.lower(), runtime
 
-version = '0.1.4'
+version = '0.2.0'
 files = {
     're3dlaa.addon64': binary,
     'reframework/autorun/re3dlaa.lua': project / 'reframework/autorun/re3dlaa.lua',

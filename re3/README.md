@@ -1,11 +1,13 @@
-# Resident Evil 3 (2020) DLAA, DX11 non-RT
+# Resident Evil 3 (2020) DLAA and DLSS, DX12 ray tracing and DX11 non-RT
 
-**Pre-release 0.1.4.** Tested in the development build at 2560x1440 with
+**Pre-release 0.2.0.** Tested in the development build at 2560x1440 with
 RenoDX HDR. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for limitations and
 [INSTALL.txt](INSTALL.txt) for setup.
 
-Target: the Steam `dx11_non-rt` branch, with ReShade (full add-on support). It
-must work together with REFramework and RenoDX HDR (`renodx-re3-nonrt`).
+Targets, with one add-on file: the current DirectX 12 version with ray tracing, and
+the Steam `dx11_non-rt` branch. Both need ReShade (full add-on support). It must
+work together with REFramework and RenoDX HDR (`renodx-re7-2r-3r-village` in
+DirectX 12, `renodx-re3-nonrt` in DirectX 11).
 
 ## Setup and controls
 
@@ -39,7 +41,27 @@ this mode has not been measured. Upgrades keep a saved selection: pick the new
 mode in the overlay if you changed the dropdown before. Texture mip bias remains
 enabled by default and only affects Super Resolution.
 
-## How it works
+## DirectX 12
+
+The menu and its settings are those of DirectX 11, with these differences:
+
+- **Texture mip bias** is applied when the game creates its samplers, from the saved
+  render scale. A new render scale or mip bias reaches textures after a restart.
+  There is no "Mip bias applies to" choice: anisotropic and repeating trilinear
+  samplers get it.
+- **Borderless HDR (experimental)**: the game allows HDR only in exclusive
+  fullscreen. With the box ticked, its switch to fullscreen becomes a borderless
+  window and the game is told the switch happened (`src/hdr_borderless.h`, two swap
+  chain vtable entries, no game code). Order: HDR on in Windows, game in
+  borderless, tick the box, HDR on in the game. Off at every start.
+
+Passes are found by shader hash (`src/core_d3d12.h`): TAA `89b84994`, tone mapping
+`0936c4dc` (HDR) and `d127432d` (SDR), sharpening `6fbe0dd2`, upscale `e254af62`.
+The distortion switch sits in a descriptor table there, so the add-on writes an
+unused `LensDistortionParam.distortionType` instead, which makes the draw a plain
+copy, and warps DLSS's output.
+
+## How it works (DirectX 11)
 
 The game's TAA draw (pixel shader `ddfad309`) is skipped and DLAA writes into
 the same target, so post effects, HUD and RenoDX tone mapping run as before.

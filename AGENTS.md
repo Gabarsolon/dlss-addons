@@ -8,7 +8,7 @@ ReShade add-ons (D3D11, x64, C++20) that give DLSS/DLAA to games without it.
 | Watch Dogs | `watchdogs/` | `src/wddlss.cpp`, optional asset switch in `src/headlight_shadows.h` |
 | Assassin's Creed Syndicate | `acsyndicate/` | `src/loader.cpp` + `src/core.cpp` + `src/host.h`, built into one DLL for release |
 | theHunter: Call of the Wild | `thehunter/` | `src/loader.cpp`, `src/core.cpp`, `src/dlss.h`, checked renderer data in `src/render_scale.h` and `src/game_sharpening.h` |
-| Resident Evil 3 (2020, DX11 non-RT) | `re3/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, built into one DLL for release; read its `AGENTS.md` |
+| Resident Evil 3 (2020, DX12 RT and DX11 non-RT) | `re3/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, built into one DLL for release; read its `AGENTS.md` |
 | Resident Evil 2 (2019, DX11 non-RT) | `re2/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, built into one DLL for release; port of `re3/`, read its `AGENTS.md` |
 | The Evil Within (2014) | `evilwithin/` | `src/loader.cpp` + `src/core.cpp`, single-file release; read its `AGENTS.md` and `docs/evilwithin.md` |
 | The Evil Within 2 (2017) | `evilwithin2/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, single-file release; read its `AGENTS.md` and `docs/evilwithin2.md` |

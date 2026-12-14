@@ -13,7 +13,7 @@ nothing.
 | [ac-syndicate-audit.md](ac-syndicate-audit.md) | Syndicate SR audit: performance evidence, Watch Dogs comparison, object-motion investigation |
 | [pitfalls.md](pitfalls.md) | Everything that went wrong, by symptom, with the cause |
 | [thehunter.md](thehunter.md) | theHunter: native TAA jitter/velocity, FSR scale reuse, DLAA and late SR prototype |
-| [re3.md](re3.md) | Resident Evil 3 (DX11 non-RT): TAA inputs, lens distortion, low-scale game limit |
+| [re3.md](re3.md) | Resident Evil 3 (DX11 non-RT, DX12 RT): TAA inputs, lens distortion, low-scale game limit |
 | [re2.md](re2.md) | Resident Evil 2 (DX11 non-RT): port of the RE3 add-on, RenoDX fullscreen gray screen |
 | [evilwithin.md](evilwithin.md) | The Evil Within: camera motion, DLAA/SR, virtual-texture mip bias and ReShade callback memory growth |
 | [evilwithin2.md](evilwithin2.md) | The Evil Within 2: TAA replacement, render scale, volumetric light, SSAO edges, performance |

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include "host_d3d12.h"
 #include "mip_policy.h"
 
 namespace re3 {
@@ -23,6 +24,7 @@ struct Metadata {
     std::unordered_map<uint64_t, Shader> shaders;
     std::unordered_map<uint64_t, Binding> bindings;
     std::unordered_map<uint64_t, Buffer> buffers;
+    dx12::Shared dx12; // has its own mutex
 };
 struct Persistent {
     std::atomic<uint64_t> frame{0};
@@ -37,7 +39,7 @@ struct Host {
 };
 template <reshade::addon_event Event>
 using Callback = typename reshade::addon_event_traits<Event>::decl;
-constexpr uint32_t kVersion = 4;
+constexpr uint32_t kVersion = 5;
 struct Core {
     uint32_t version, size;
     bool (*start)(const Host *);

@@ -1,9 +1,9 @@
 Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade add-on, using the game's own depth, motion vectors and temporal jitter.
 
-[b]Only for the Steam dx11_non-rt branch running in DirectX 11.[/b] The current DirectX 12 / ray tracing version is not supported.
+[b]Works with both versions of the game, from one file:[/b] the current DirectX 12 version with ray tracing, and the Steam dx11_non-rt branch in DirectX 11.
 
-[b]Version 0.1.4 (pre-release)[/b]
-[b]Mip bias applies to[/b] has a new mode and default, [b]Selective material textures[/b]: fine fence openings stay without changing reflections or the sheen of solid surfaces. Updates keep your saved selection; if you changed the dropdown before, pick the new mode in the overlay.
+[b]Version 0.2.0 (pre-release)[/b]
+Adds the [b]DirectX 12 ray tracing version[/b]: DLAA, DLSS Super Resolution and the same menu as in DirectX 11, plus an experimental [b]Borderless HDR[/b] option.
 
 [size=4][b]Features[/b][/size]
 [list]
@@ -16,6 +16,7 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade 
 [*]Lens distortion is applied after DLSS, and the game's sharpening pass is skipped while upscaling.
 [*][b]Bloom[/b] switch, and a [b]Highlight limit[/b] slider for extra control over bright glints in both modes. Set it to 0 to disable the manual limit.
 [*][b]Native resolution in cutscenes[/b]: cutscenes have no TAA pass, so DLSS cannot run there; Image Quality goes to 100% while one plays (needs REFramework).
+[*][b]Borderless HDR[/b] (experimental, DirectX 12 only): keeps the game's HDR on in a borderless window.
 [*]Works alongside the RenoDX HDR add-on and REFramework.
 [/list]
 
@@ -25,7 +26,7 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade 
 [*][url=https://reshade.me]ReShade[/url] [b]with full add-on support[/b]. Tested with 6.8.0.
 [*][b]nvngx_dlss.dll[/b], from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA's DLSS repository[/url]. Not included.
 [*]Microsoft Visual C++ Redistributable, x64.
-[*]REFramework for the dx11_non-rt branch, only for the render scale presets.
+[*]REFramework, in the build for your version of the game, only for the render scale presets.
 [/list]
 
 [size=4][b]Install[/b][/size]
@@ -39,12 +40,17 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade 
 [/list]
 F8 or F9 switches DLSS off and on. [b]Enable hotkeys[/b] at the bottom of the panel disables both keys. Settings are saved in re3dlaa.ini.
 
+[size=4][b]DirectX 12 version[/b][/size]
+After changing Render scale or mip bias, restart the game so that textures follow.
+[b]Borderless HDR[/b]: turn HDR on in Windows, set the game to borderless, tick the box, then turn HDR on in the game. The box is off at every start. Save your game before trying it.
+
 [size=4][b]With RenoDX HDR[/b][/size]
 Keep the game's FidelityFX CAS off. While upscaling, RenoDX's sharpening slider has no effect; use this add-on's Sharpness. Film grain is applied before DLSS while upscaling, so set it to 0 if the picture looks noisy.
 
 [size=4][b]Tested and limitations[/b][/size]
 [list]
-[*]Tested in the development build on an RTX 5060 Laptop GPU at 2560x1440 with RenoDX. Automated comparisons covered DLAA and all four Super Resolution presets.
+[*]Both versions were tested with development builds on an RTX 5060 Laptop GPU at 2560x1440 with RenoDX.
+[*]DirectX 12 with HDR off has had little testing.
 [*]Other GPUs, resolutions, long sessions, cutscenes and moving lights still need testing.
 [*]The performance cost of Selective material textures has not been measured in game, and only a few scenes were checked.
 [*]The published single-file build has not been played yet; testing used the development build.
@@ -62,6 +68,6 @@ Close the game and delete re3dlaa.addon64, re3dlaa.ini, re3dlaa.log and reframew
 
 [size=4][b]Source and credits[/b][/size]
 [url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] (MIT).
-[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.1.4]GitHub release[/url].
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.2.0]GitHub release[/url].
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Capcom or NVIDIA. Play offline.

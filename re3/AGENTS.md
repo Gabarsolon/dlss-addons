@@ -2,7 +2,9 @@
 
 Read the root AGENTS.md and this folder's README first.
 
-- Target is the Steam `dx11_non-rt` branch in DirectX 11. DLAA first.
+- Targets: the DirectX 12 ray tracing version (`src/*_d3d12.h`) and the Steam
+  `dx11_non-rt` branch in DirectX 11, from one add-on. Keep both menus in the same
+  order.
 - Must work with REFramework and RenoDX HDR. The RenoDX source is
   `Documents\GitHub\renodx\src\games\re3-nonrt`; it replaces the tonemap, CAS
   and HDR output shaders, so do not rely on those hashes being the game's.

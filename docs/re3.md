@@ -1,4 +1,4 @@
-# Resident Evil 3 (2020), DX11 non-RT (RE Engine)
+# Resident Evil 3 (2020), DX11 non-RT and DX12 RT (RE Engine)
 
 Add-on: [re3/](../re3/README.md). Everything here was seen on one PC (RTX 5060
 Laptop, 2560x1440, Steam `dx11_non-rt`).
@@ -306,3 +306,25 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
 - **ReShade passes `UINT64_MAX` as the size** of a whole-buffer update, and the
   immediate context's updates arrive on `update_buffer_region`, not the
   `_command` event.
+
+## DirectX 12 (ray tracing version)
+
+Measured on the same PC, with RenoDX HDR and REFramework.
+
+- **Soft roads and colour-split edges in Super Resolution:** lens distortion and
+  chromatic aberration were still in DLSS's input. The DX11 fix clears a bit in
+  `CBControl`, which in DX12 sits in a descriptor table the add-on does not follow, so
+  the fix silently never ran. Writing an unused `distortionType` into
+  `LensDistortionParam` (a root constant buffer view) does the same. The red/blue split
+  in DLSS's input went from about 0.6 px near the edges to 0.01 px.
+- **Still soft with HDR off:** SDR uses another tone mapping shader with the same
+  bindings. DX11 finds the pass by its bindings, not its hash.
+- **Jitter check:** 16 consecutive inputs regressed against the reported jitter gave a
+  slope of -1.0 and r2 of 0.98 to 1.00 without frame lag, with extra jitter on.
+- **Mip bias applied twice:** ReShade 6.8 sends static samplers through
+  `create_sampler` and rebuilds the root signature. Changing them in
+  `create_pipeline_layout` as well doubles the bias.
+- **Borderless HDR:** the game drops HDR unless `GetFullscreenState` says fullscreen.
+  Answering TRUE to every caller recurses, because DXGI asks itself inside
+  `GetContainingOutput`. Only calls returning into ReShade's module (the game's) get
+  the altered answer, and the game's `SetFullscreenState(TRUE)` is swallowed.

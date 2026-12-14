@@ -1,5 +1,6 @@
-Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.1.4 (pre-release)
-For the Steam "dx11_non-rt" branch running in DirectX 11 only.
+Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.2.0 (pre-release)
+One add-on for both versions of the game: the current DirectX 12 version with ray
+tracing, and the Steam "dx11_non-rt" branch in DirectX 11.
 
 Requirements
 - NVIDIA RTX graphics card and a current driver.
@@ -7,7 +8,8 @@ Requirements
 - nvngx_dlss.dll, from NVIDIA's DLSS repository (not included):
   https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
 - Microsoft Visual C++ Redistributable, x64.
-- For the Render scale presets only: REFramework for the dx11_non-rt branch.
+- For the Render scale presets only: REFramework, in the build made for
+  your version of the game (DirectX 12 ray tracing, or dx11_non-rt).
 
 Install
 1. Close the game.
@@ -26,7 +28,15 @@ Settings are saved in re3dlaa.ini. Keep that file when updating.
 Mip bias applies to defaults to Selective material textures. If you previously
 chose another target, pick it in the overlay to get the fence fix.
 
-RenoDX HDR (renodx-re3-nonrt) can be used at the same time. Keep the game's
+DirectX 12 version
+- Texture mip bias is set when the game starts, from the saved Render scale. After
+  changing Render scale or mip bias, restart the game for textures to follow.
+- Borderless HDR (experimental): the game normally turns HDR off outside exclusive
+  fullscreen. Turn HDR on in Windows, set the game to borderless, tick "Borderless
+  HDR (experimental)" in the overlay, then turn HDR on in the game. The box is off
+  at every start. Save your game before trying it.
+
+RenoDX HDR can be used at the same time. Keep the game's
 FidelityFX CAS off. While upscaling, the add-on skips the sharpening pass, so
 RenoDX's sharpening slider only acts with DLAA; use this add-on's Sharpness.
 Film grain is applied before DLSS while upscaling; set it to 0 if the picture

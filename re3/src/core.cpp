@@ -6,6 +6,7 @@
 #define ImTextureID ImU64
 #include "host.h"
 #include <d3d11_1.h>
+#include <d3d12.h>
 #include <d3dcompiler.h>
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
@@ -36,6 +37,10 @@ bool g_toggle_down = false;
 bool g_flip_jitter = false;
 bool g_keep_taa = false; // development: let the game's TAA run while upscaling
 bool g_remove_jitter = true;
+bool g_bloom = true;
+bool g_fix_distortion = true;
+bool g_skip_sharpening = true;
+uint64_t g_sharpen_skipped_frame = ~0ull;
 float g_sharpness = 0;
 float g_highlight_limit = 1000; // luminance ceiling of the game's TAA input while upscaling; 0 is off
 unsigned g_model = 0;
@@ -202,6 +207,7 @@ void queue_constant_buffers(ID3D11DeviceContext *ctx, char stage)
 }
 
 #include "dlss.h"
+#include "dlss_d3d12.h"
 #include "mip_bias.h"
 #include "mip_split.h"
 #include "mip_runtime.h"
@@ -221,6 +227,24 @@ std::atomic<uint64_t> g_ratio_frame{0};
 std::atomic<unsigned> g_mip_test_samplers{0xffff};
 #endif
 
+#ifdef RE3_DEV
+// Render-thread time inside the mip bias callbacks, summed over all threads.
+std::atomic<uint64_t> g_hook_ticks{0}, g_hook_calls{0};
+thread_local int g_hook_depth = 0;
+struct HookTimer {
+	LARGE_INTEGER from{};
+	HookTimer() { if (g_hook_depth++ == 0) QueryPerformanceCounter(&from); }
+	~HookTimer() {
+		if (--g_hook_depth != 0) return;
+		LARGE_INTEGER to; QueryPerformanceCounter(&to);
+		g_hook_ticks += to.QuadPart - from.QuadPart; ++g_hook_calls;
+	}
+};
+#define TIME_MIP_HOOK HookTimer hook_timer
+#else
+#define TIME_MIP_HOOK
+#endif
+
 mip::Plan mip_plan(command_list *cmd)
 {
 	auto plan = g_mip_edits.select(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()),
@@ -233,6 +257,7 @@ mip::Plan mip_plan(command_list *cmd)
 
 void pipeline(command_list *cmd, pipeline_stage, reshade::api::pipeline)
 {
+	TIME_MIP_HOOK;
 	if (!g_mip.needs_refresh()) return;
 	g_mip.changed(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()), mip_plan(cmd));
 }
@@ -243,10 +268,15 @@ void forget_context(command_list *cmd)
 	g_mip.forget(reinterpret_cast<ID3D11DeviceContext *>(cmd->get_native()));
 }
 
+namespace core12 { void camera_bound(const descriptor_table_update &update); }
+
 void samplers(command_list *cmd, shader_stage stages, pipeline_layout, uint32_t, const descriptor_table_update &update)
 {
+	if (cmd->get_device()->get_api() == device_api::d3d12)
+		return core12::camera_bound(update);
 	if ((stages & shader_stage::pixel) == shader_stage{} || update.descriptors == nullptr || update.count == 0)
 		return;
+	TIME_MIP_HOOK;
 	if (update.type == descriptor_type::shader_resource_view) {
 		if (g_mip.wants_plan()) pipeline(cmd, {}, {});
 		return;
@@ -257,6 +287,10 @@ void samplers(command_list *cmd, shader_stage stages, pipeline_layout, uint32_t,
 }
 
 uint64_t frame() { return g_host.settings->frame.load(); }
+
+bool widen_jitter(float (&v)[72], float strength);
+#include "hdr_borderless.h"
+#include "core_d3d12.h"
 
 // SceneInfo.projElement[0] of the TAA draw, from the loader's CPU copy: P00, P11, P20, P21.
 bool read_projection(ID3D11DeviceContext *ctx, float projection[4])
@@ -303,6 +337,29 @@ void exchange_scale()
 
 // SceneInfo upload. Scales the projection jitter in every value that holds it, so
 // geometry, depth reconstruction, velocity and DLSS all see the same offset.
+// Widens the camera's own jitter inside SceneInfo (the first 72 floats). False if this is not the main camera.
+bool widen_jitter(float (&v)[72], float strength)
+{
+	const float jx = v[42], jy = v[43];
+	const float aspect = v[40] != 0 ? v[41] / v[40] : 0;
+	// The main perspective camera only.
+	if (!(v[40] > 0.2f && v[40] < 20.0f && aspect > 1.3f && aspect < 2.5f && std::fabs(jx) < 0.002f && std::fabs(jy) < 0.002f))
+		return false;
+	const float dx = -jx * strength, dy = -jy * strength;
+	for (int row = 0; row < 4; ++row) // viewProjMat
+	{
+		v[row * 4 + 0] += dx * v[row * 4 + 3];
+		v[row * 4 + 1] += dy * v[row * 4 + 3];
+	}
+	for (int i = 0; i < 4; ++i) // viewProjInvMat, rows at 56, 60 and 68
+		v[68 + i] -= dx * v[56 + i] + dy * v[60 + i];
+	v[42] *= 1 + strength; // projElement[0].zw
+	v[43] *= 1 + strength;
+	v[52] *= 1 + strength; // projInvElements[1].xy
+	v[53] *= 1 + strength;
+	return true;
+}
+
 bool constants(uint64_t buffer, void *data, size_t size)
 {
 	++g_uploads;
@@ -317,30 +374,14 @@ bool constants(uint64_t buffer, void *data, size_t size)
 		return false;
 	float v[72];
 	memcpy(v, data, sizeof(v));
-	const float jx = v[42], jy = v[43];
-	const float aspect = v[40] != 0 ? v[41] / v[40] : 0;
-	// The main perspective camera only.
-	if (!(v[40] > 0.2f && v[40] < 20.0f && aspect > 1.3f && aspect < 2.5f && std::fabs(jx) < 0.002f && std::fabs(jy) < 0.002f))
+	if (!widen_jitter(v, strength))
 		return ++g_rejected_values, false;
-	const float dx = -jx * strength, dy = -jy * strength;
-	for (int row = 0; row < 4; ++row) // viewProjMat
-	{
-		v[row * 4 + 0] += dx * v[row * 4 + 3];
-		v[row * 4 + 1] += dy * v[row * 4 + 3];
-	}
-	for (int i = 0; i < 4; ++i) // viewProjInvMat, rows at 56, 60 and 68
-		v[68 + i] -= dx * v[56 + i] + dy * v[60 + i];
-	v[42] *= 1 + strength; // projElement[0].zw
-	v[43] *= 1 + strength;
-	v[52] *= 1 + strength; // projInvElements[1].xy
-	v[53] *= 1 + strength;
 	memcpy(data, v, sizeof(v));
 	++g_patched;
 	return true;
 }
 
 // Lens distortion, moved from before DLSS to after it (Super Resolution only).
-bool g_fix_distortion = true;
 ID3D11Buffer *g_control = nullptr;          // our copy of CBControl with distortion off
 ID3D11Buffer *g_control_original = nullptr; // referenced while ours is bound
 uint64_t g_distortion_frame = ~0ull;
@@ -376,11 +417,8 @@ bool texture_desc(ID3D11View *view, D3D11_TEXTURE2D_DESC &desc);
 // The game's sharpening pass (or RenoDX's replacement of it) reads the tone mapped
 // frame. While upscaling it would sharpen the aliased picture DLSS is about to
 // get, so it becomes a plain copy.
-bool g_skip_sharpening = true;
-bool g_bloom = true;
 ID3D11Resource *g_tonemapped = nullptr; // compared only, never used
 uint64_t g_tonemap_frame = ~0ull;
-uint64_t g_sharpen_skipped_frame = ~0ull;
 
 bool skip_sharpening(ID3D11DeviceContext *ctx)
 {
@@ -1226,6 +1264,12 @@ void record_graphics(command_list *cmd, uint32_t vertices, uint32_t instances)
 
 bool draw(command_list *cmd, uint32_t vertices, uint32_t instances, uint32_t, uint32_t)
 {
+	if (cmd->get_device()->get_api() == device_api::d3d12)
+	{
+		if (core12::g_capture > 0)
+			core12::record(cmd, vertices, instances);
+		return core12::on_draw(cmd);
+	}
 	snapshot_before_particles(cmd);
 	record_graphics(cmd, vertices, instances);
 	if (vertices != 3 || instances != 1)
@@ -1246,6 +1290,12 @@ bool draw(command_list *cmd, uint32_t vertices, uint32_t instances, uint32_t, ui
 
 bool draw_indexed(command_list *cmd, uint32_t indices, uint32_t instances, uint32_t, int32_t, uint32_t)
 {
+	if (cmd->get_device()->get_api() == device_api::d3d12)
+	{
+		if (core12::g_capture > 0)
+			core12::record(cmd, indices, instances);
+		return false;
+	}
 	snapshot_before_particles(cmd);
 	record_graphics(cmd, indices, instances);
 	return false;
@@ -1292,6 +1342,12 @@ void record_compute(command_list *cmd, uint32_t x, uint32_t y, uint32_t z, const
 
 bool dispatch(command_list *cmd, uint32_t x, uint32_t y, uint32_t z)
 {
+	if (cmd->get_device()->get_api() == device_api::d3d12)
+	{
+		if (core12::g_capture > 0)
+			core12::record_dispatch(cmd, x, y, z);
+		return false;
+	}
 	record_compute(cmd, x, y, z, "DISPATCH");
 	return false;
 }
@@ -1345,8 +1401,82 @@ void finish(ID3D11Device *dev)
 	g_frames_left = 0;
 }
 
+#ifdef RE3_DEV
+// re3dlaa_perf.txt starts it: each render scale, then mip off / trilinear / selective in turns.
+// Frames count only while the game has focus. Results go to re3dlaa_perf.log.
+void perf_test()
+{
+	static constexpr int kScales[] = { 2, 4 }, kRounds = 4, kModes = 3, kFrames = 600;
+	static int segment = -1, waited = 0, saved_scale = 0, saved_target = 0;
+	static bool saved_enabled = true;
+	static std::vector<double> times;
+	static LARGE_INTEGER last{}, rate{};
+	const std::wstring trigger = std::wstring(g_host.dir) + L"\\re3dlaa_perf.txt";
+	const auto report = [](const char *format, auto... values) {
+		if (FILE *f = _wfopen((std::wstring(g_host.dir) + L"\\re3dlaa_perf.log").c_str(), L"a")) {
+			fprintf(f, format, values...); fputc('\n', f); fclose(f);
+		}
+	};
+	if (segment < 0) {
+		if (GetFileAttributesW(trigger.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+		_wremove(trigger.c_str());
+		saved_scale = g_scale; saved_target = g_mip_target; saved_enabled = g_mip_enabled;
+		segment = 0; waited = 0; times.clear();
+		QueryPerformanceFrequency(&rate);
+		report("start");
+	}
+	const int per_scale = kRounds * kModes;
+	const int scale = segment / per_scale, step = segment % per_scale;
+	// Turn the order round every other round so a slow drift does not favour one mode.
+	const int round = step / kModes, mode = round % 2 ? kModes - 1 - step % kModes : step % kModes;
+	g_scale = kScales[scale];
+	g_mip_enabled = mode != 0;
+	g_mip_target = mode == 2 ? 3 : 2;
+
+	DWORD owner = 0;
+	GetWindowThreadProcessId(GetForegroundWindow(), &owner);
+	LARGE_INTEGER now; QueryPerformanceCounter(&now);
+	const double ms = (now.QuadPart - last.QuadPart) * 1000.0 / rate.QuadPart;
+	last = now;
+	if (owner != GetCurrentProcessId()) { waited = 0; times.clear(); return; }
+
+	// A new scale needs longer: DLSS is created again.
+	const int settle = step == 0 ? 600 : 150;
+	if (++waited <= settle) { g_hook_ticks = 0; g_hook_calls = 0; return; }
+	times.push_back(ms);
+	if (times.size() < kFrames) return;
+
+	double total = 0;
+	for (double value : times) total += value;
+	std::sort(times.begin(), times.end());
+	report("scale=%d ratio=%.3f round=%d mode=%s mean=%.3f median=%.3f p99=%.3f hook_ms=%.4f hook_calls=%.0f",
+		kScales[scale], g_render_ratio, round, mode == 0 ? "off" : mode == 1 ? "trilinear" : "selective",
+		total / kFrames, times[kFrames / 2], times[kFrames * 99 / 100],
+		g_hook_ticks.load() * 1000.0 / rate.QuadPart / kFrames, double(g_hook_calls.load()) / kFrames);
+	times.clear(); waited = 0;
+	if (++segment == per_scale * int(std::size(kScales))) {
+		segment = -1;
+		g_scale = saved_scale; g_mip_target = saved_target; g_mip_enabled = saved_enabled;
+		report("done");
+	}
+}
+#endif
+
 void present(effect_runtime *runtime)
 {
+	if (runtime->get_device()->get_api() == device_api::d3d12)
+	{
+		core12::present(runtime);
+		// The render scale goes to the REFramework script, as in DirectX 11.
+		// No TAA draw (cutscene, menu): DLSS cannot run, so ask for native size.
+		const uint64_t idle = core12::g_last_taa == ~0ull ? g_scale_frames : frame() - core12::g_last_taa;
+		const bool cutscene = g_cutscene_native && g_host.settings->enabled && idle > 20;
+		const bool changed = cutscene != g_cutscene;
+		g_cutscene = cutscene;
+		if (++g_scale_frames % 30 == 0 || changed)
+			exchange_scale();
+		return;
+	}
 	#ifdef RE3_DEV
 	const bool down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
 	const bool dump_down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
@@ -1473,6 +1603,9 @@ void present(effect_runtime *runtime)
 		}
 	}
 #endif
+#ifdef RE3_DEV
+	perf_test();
+#endif
 	// Bias only while Super Resolution runs; DLAA keeps the game's samplers.
 	const bool upscaling = g_host.settings->enabled && g_mip_enabled && g_render_ratio < 1.0f &&
 		g_ratio_frame.load() != 0 && frame() - g_ratio_frame.load() < 30;
@@ -1583,6 +1716,8 @@ void present(effect_runtime *runtime)
 
 void destroy_device(device *owner)
 {
+	if (owner->get_api() == device_api::d3d12)
+		return core12::destroy_device(owner);
 	const std::lock_guard lock(g_mutex);
 	if (g_log != nullptr)
 		finish(nullptr);
@@ -1590,8 +1725,10 @@ void destroy_device(device *owner)
 		g_dlss.stop(), g_mip_edits.clear(), g_mip.clear(), release(g_control_original), release(g_control), release(g_mask_resource), release(g_snapshot_srv), release(g_snapshot);
 }
 
-void overlay(effect_runtime *)
+void overlay(effect_runtime *runtime)
 {
+	if (runtime->get_device()->get_api() == device_api::d3d12)
+		return core12::overlay();
 	const std::lock_guard lock(g_mutex);
 	if (ImGui::Checkbox("DLSS (F8 or F9)", &g_host.settings->enabled))
 		WritePrivateProfileStringW(L"DLAA", L"Enabled", g_host.settings->enabled ? L"1" : L"0", g_ini.c_str());
@@ -1714,6 +1851,8 @@ void stop()
 	// A capture in progress is abandoned; its staging buffers are released.
 	const std::lock_guard lock(g_mutex);
 	finish(nullptr);
+	core12::stop();
+	hdr_borderless::remove();
 	g_dlss.stop();
 	release(g_mask_resource);
 	release(g_snapshot_srv);
