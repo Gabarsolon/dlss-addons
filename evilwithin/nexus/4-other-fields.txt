@@ -1,14 +1,14 @@
 Game: The Evil Within (2014)
 Page: https://www.nexusmods.com/theevilwithin/mods/76
-Version: 1.0.1
+Version: 1.0.2
 Category: Miscellaneous (2)
-Main file: TEWDLSS-1.0.1.zip
-File name: The Evil Within DLSS 1.0.1 - Motion Blur OFF
+Main file: TEWDLSS-1.0.2.zip
+File name: The Evil Within DLSS 1.0.2 - Post effects off
 File category: main
 Primary mod manager download: true
 Update mod version: true
 File description:
-DLAA and DLSS Super Resolution with Motion Blur OFF support. Requires ReShade full add-on support and nvngx_dlss.dll. Set FXAA; blur may be on or off. Preserve tewdlss.ini when upgrading. See testing scope.
+Now works with post effects off (checkbox, off by default). Requires ReShade full add-on support and nvngx_dlss.dll. Set FXAA. Preserve tewdlss.ini when upgrading. See testing scope.
 
 Upload the exact GitHub ZIP and compare SHA-256. No vendor binaries are bundled.
 Off-site requirements: https://reshade.me

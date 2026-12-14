@@ -192,7 +192,7 @@ void overlay(effect_runtime *runtime) {
 }
 extern "C" __declspec(dllexport) const char *NAME = "The Evil Within DLSS";
 #ifdef TEW_RELEASE
-extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA and DLSS Super Resolution for The Evil Within (2014), version 1.0.1.";
+extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA and DLSS Super Resolution for The Evil Within (2014), version 1.0.2.";
 #else
 extern "C" __declspec(dllexport) const char *DESCRIPTION = "DLAA development loader for The Evil Within.";
 #endif
@@ -207,10 +207,11 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         HOOK(destroy_swapchain, destroy_swapchain);
         HOOK(init_pipeline, init_pipeline);
         HOOK(draw, draw); HOOK(draw_indexed, draw_indexed); HOOK(draw_or_dispatch_indirect, indirect);
+        HOOK(copy_resource, copy_resource); // also names the scene depth, see core.cpp
 #ifndef TEW_RELEASE
         HOOK(dispatch, dispatch); HOOK(bind_render_targets_and_depth_stencil, bind_targets);
         HOOK(clear_render_target_view, clear_target); HOOK(clear_depth_stencil_view, clear_depth);
-        HOOK(copy_resource, copy_resource); HOOK(copy_texture_region, copy_texture);
+        HOOK(copy_texture_region, copy_texture);
         HOOK(resolve_texture_region, resolve);
         HOOK(map_buffer_region, map_buffer); HOOK(unmap_buffer_region, unmap_buffer);
         HOOK(update_buffer_region, update_buffer);

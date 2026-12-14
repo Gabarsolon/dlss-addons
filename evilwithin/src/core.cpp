@@ -84,6 +84,8 @@ std::unordered_map<uint32_t, bool> g_effect_shader;
 // Engine resolution scaling (experimental): the engine's own dynamic resolution variables.
 cvar::Variable g_rs_enable, g_rs_x, g_rs_y, g_swap;
 bool g_unlock = false; // write r_swapInterval 0 (vsync off) every frame
+cvar::Variable g_glare;
+bool g_post_off = false, g_glare_written = false; // write r_skipGlare 1: the game's post effects off
 float g_swap_original = -2;
 bool g_swap_written = false;
 bool g_rs_found = false, g_rs_control = false;
@@ -117,6 +119,10 @@ std::atomic<uint64_t> g_motion_frame{ 0 }, g_done_frame{ 0 };
 std::atomic<float> g_shift_x{ 0 }, g_shift_y{ 0 };
 std::atomic<ID3D11Resource *> g_scene_depth{ nullptr }; // compared only, never dereferenced
 std::atomic<uint32_t> g_scene_width{ 0 }, g_scene_height{ 0 };
+// With post effects off (r_skipGlare) the composite pass is absent and nothing binds the scene depth near
+// the final pass. The game copies it into the depth the camera passes read, so the copy names it.
+std::atomic<ID3D11Resource *> g_camera_depth{ nullptr }, g_depth_origin{ nullptr }; // compared only
+std::atomic<uint64_t> g_composite_frame{ 0 };
 std::atomic<uint32_t> g_out_width{ 0 }, g_out_height{ 0 }; // screen size
 std::unordered_map<uint32_t, bool> g_uses_mvp;
 std::atomic<uint32_t> g_jittered{ 0 };
@@ -376,6 +382,8 @@ void prepare_motion(ID3D11DeviceContext *ctx, bool fallback = false)
 	{
 		ID3D11Resource *resource = nullptr;
 		depth->GetResource(&resource);
+		if (g_camera_depth.exchange(resource) != resource)
+			g_depth_origin = nullptr;
 		D3D11_RESOURCE_DIMENSION dimension;
 		resource->GetType(&dimension);
 		if (dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
@@ -428,7 +436,8 @@ void note_scene(ID3D11DepthStencilView *dsv, UINT width, UINT height)
 	release(scene);
 }
 
-// Super Resolution: at the final pass, whose input is the finished image at render size.
+// At the final pass, whose input is the finished image at render size: Super Resolution, and DLAA too
+// when there was no composite pass.
 void evaluate_final(ID3D11DeviceContext *ctx)
 {
 	ID3D11ShaderResourceView *view = nullptr;
@@ -445,7 +454,7 @@ void evaluate_final(ID3D11DeviceContext *ctx)
 		static_cast<ID3D11Texture2D *>(resource)->GetDesc(&desc);
 		const std::lock_guard<std::mutex> lock(g_mutex);
 		const bool rgba8 = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
-		if (rgba8 && g_engine.sr() && desc.Width == g_engine.width && desc.Height == g_engine.height)
+		if (rgba8 && desc.Width == g_engine.width && desc.Height == g_engine.height)
 		{
 			ID3D11ShaderResourceView *result = nullptr;
 			{
@@ -574,11 +583,26 @@ bool handle_draw(command_list *cmd_list, uint32_t count, uint32_t instances)
 		prepare_motion(ctx);
 	else if (hash == kCompositeShaderHash && g_done_frame != g_frame)
 	{
+		g_composite_frame = g_frame;
 		if (g_motion_frame != g_frame) prepare_motion(ctx, true);
 		if (g_motion_frame == g_frame) evaluate(ctx);
 	}
-	else if (hash == kFinalShaderHash && g_engine.sr() && g_motion_frame == g_frame && g_done_frame != g_frame)
-		evaluate_final(ctx);
+	else if (hash == kFinalShaderHash && g_done_frame != g_frame)
+	{
+		const bool no_composite = g_composite_frame != g_frame;
+		if (g_motion_frame != g_frame)
+			prepare_motion(ctx, true);
+		if (g_motion_frame == g_frame)
+		{
+			if (no_composite && g_depth_origin != nullptr)
+			{
+				g_scene_width = g_engine.width;
+				g_scene_height = g_engine.height;
+				g_scene_depth = g_depth_origin.load();
+			}
+			evaluate_final(ctx);
+		}
+	}
 	else if (hash == kFxaaShaderHash && (g_done_frame == g_frame || (g_engine.sr() && g_motion_frame == g_frame)))
 		return true; // its target already holds the same image as its input
 	return false;
@@ -649,6 +673,7 @@ void save_settings()
 	write(L"CustomScale", static_cast<int>(g_rs_scale * 100 + 0.5f));
 	write(L"Model", static_cast<int>(g_model));
 	write(L"UnlockFps", g_unlock);
+	write(L"DisablePostFx", g_post_off);
 	write(L"Borderless", g_borderless);
 	write(L"MipBias", g_mip_enabled);
 	write(L"MipBiasOffset", static_cast<int>(std::lround(g_mip_offset * 100)));
@@ -715,6 +740,7 @@ void apply_scale()
 		g_rs_x = cvar::find("rs_forceFractionX", "0", 0x0c);
 		g_rs_y = cvar::find("rs_forceFractionY", "0", 0x0c);
 		g_swap = cvar::find("r_swapInterval", "-2", 0x12);
+		g_glare = cvar::find("r_skipGlare", "0", 0x12);
 		if (g_swap.valid())
 			g_swap_original = g_unlock ? -2.0f : g_swap.read(); // already 0 if an earlier core wrote it
 		log("engine scale variables: enable=%d x=%d y=%d", g_rs_enable.valid(), g_rs_x.valid(), g_rs_y.valid());
@@ -740,6 +766,17 @@ void apply_scale()
 			g_swap.write(g_swap_original);
 			g_swap_written = false;
 		}
+	}
+	// Unticked and never written leaves the game's own config value alone.
+	if (g_post_off)
+	{
+		g_glare.write(1.0f);
+		g_glare_written = true;
+	}
+	else if (g_glare_written)
+	{
+		g_glare.write(0.0f);
+		g_glare_written = false;
 	}
 	const bool was_control = g_rs_control;
 	g_rs_control = g_quality != 0;
@@ -899,6 +936,8 @@ void reset_targets()
 {
 	const std::lock_guard<std::mutex> lock(g_mutex);
 	g_scene_depth = nullptr;
+	g_camera_depth = nullptr;
+	g_depth_origin = nullptr;
 	g_shift_x = 0;
 	g_shift_y = 0;
 	g_fallback_camera.clear();
@@ -924,10 +963,39 @@ void on_destroy_device(device *owner)
 	}
 }
 
+#ifndef TEW_RELEASE
+// Trial switches for the game's other effect variables: written on click only, never saved.
+void draw_effect_tests()
+{
+	struct Test { const char *label, *name, *fallback; uint16_t type; float ticked, unticked; cvar::Variable variable; };
+	static Test tests[] = {
+		{ "Test: skip lens flare surfaces", "r_skipLensFlareSurfaces", "0", 0x09, 1, 0 },
+		{ "Test: skip emissive glare", "r_skipEmissiveGlare", "0", 0x12, 1, 0 },
+		{ "Test: skip post-process noise", "r_skipPostProcessNoise", "0", 0x09, 1, 0 },
+		{ "Test: film grain off", "r_screenGrainAmount", "1.0", 0x14, 0, 1 },
+	};
+	static bool found = false;
+	for (auto &test : tests)
+	{
+		if (!found)
+			test.variable = cvar::find(test.name, test.fallback, test.type, test.type == 0x14);
+		if (!test.variable.valid())
+			continue;
+		bool ticked = test.variable.read() == test.ticked;
+		if (ImGui::Checkbox(test.label, &ticked))
+		{
+			test.variable.write(ticked ? test.ticked : test.unticked);
+			log("%s = %g", test.name, test.variable.read());
+		}
+	}
+	found = true;
+}
+#endif
+
 void draw_overlay(effect_runtime *)
 {
 #ifdef TEW_RELEASE
-	ImGui::TextUnformatted("Version 1.0.1");
+	ImGui::TextUnformatted("Version 1.0.2");
 #endif
 #ifdef TEW_MEMORY_DIAGNOSTICS
 	ImGui::TextUnformatted("Memory diagnostic build (tewdlss-memory.csv)");
@@ -1017,6 +1085,20 @@ void draw_overlay(effect_runtime *)
 		ImGui::TextUnformatted("Windowed mode only. Set the game's resolution to the desktop's.");
 	if (g_swap.valid())
 		changed |= ImGui::Checkbox("Disable vsync (r_swapInterval 0)", &g_unlock);
+	if (g_glare.valid())
+	{
+		bool off = g_post_off || g_glare.read() != 0; // the game's config may already have it off
+		if (ImGui::Checkbox("Disable game post effects (r_skipGlare)", &off))
+		{
+			g_post_off = off;
+			if (!off)
+			{
+				g_glare.write(0.0f);
+				g_glare_written = false;
+			}
+			changed = true;
+		}
+	}
 	ImGui::Text("%.0f FPS", ImGui::GetIO().Framerate);
 	if (kProfile)
 		ImGui::Text("Add-on draw hooks last frame: %.2f ms CPU over %u calls (all threads)", g_hook_ms, g_hook_count);
@@ -1025,6 +1107,7 @@ void draw_overlay(effect_runtime *)
 	ImGui::Separator();
 #ifndef TEW_RELEASE
 	ImGui::TextUnformatted("Development checks (not saved)");
+	draw_effect_tests();
 	ImGui::Checkbox("Test: invert reported jitter X", &g_invert_x);
 	ImGui::Checkbox("Test: invert reported jitter Y", &g_invert_y);
 	if (ImGui::Button("Log draws the jitter skipped"))
@@ -1056,7 +1139,7 @@ bool start(const tew::Host *host)
 #ifndef TEW_RELEASE
 	capture::g_host = &copy;
 #else
-	log("The Evil Within DLSS 1.0.1 release build, PID %lu", GetCurrentProcessId());
+	log("The Evil Within DLSS 1.0.2 release build, PID %lu", GetCurrentProcessId());
 #endif
 	g_ini = std::wstring(host->dir) + L"\\tewdlss.ini";
 	const auto read = [](const wchar_t *key, int fallback) {
@@ -1072,6 +1155,7 @@ bool start(const tew::Host *host)
 	g_clarity = std::clamp(read(L"ParticleClarity", 0) / 100.0f, 0.0f, 1.0f);
 	g_hotkeys = read(L"EnableHotkeys", 1) != 0;
 	g_unlock = read(L"UnlockFps", 0) != 0;
+	g_post_off = read(L"DisablePostFx", 0) != 0;
 	g_borderless = read(L"Borderless", 0) != 0;
 	g_mip_enabled = read(L"MipBias", 1) != 0;
 	g_mip_offset = std::clamp(read(L"MipBiasOffset", -50) / 100.0f, -1.5f, 0.5f);
@@ -1080,6 +1164,19 @@ bool start(const tew::Host *host)
 	log("Native memory diagnostic PID %lu: engine writes, borderless, jitter, sampler bias and particle snapshot inactive", GetCurrentProcessId());
 #endif
 	return true;
+}
+
+bool on_copy(command_list *cmd_list, resource source, resource dest)
+{
+	auto *const target = reinterpret_cast<ID3D11Resource *>(dest.handle);
+	if (target != nullptr && target == g_camera_depth)
+		g_depth_origin = reinterpret_cast<ID3D11Resource *>(source.handle);
+#ifdef TEW_RELEASE
+	(void)cmd_list;
+	return false;
+#else
+	return capture::on_copy_resource(cmd_list, source, dest);
+#endif
 }
 
 void stop()
@@ -1102,11 +1199,11 @@ const tew::Core g_api = {
 	tew::kVersion, sizeof(tew::Core), start, stop,
 #ifdef TEW_RELEASE
 	on_destroy_device, on_destroy_swapchain, on_draw, on_draw_indexed, on_indirect, nullptr, nullptr,
-	nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+	nullptr, nullptr, on_copy, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
 	on_present, on_samplers, draw_overlay,
 #else
 	on_destroy_device, on_destroy_swapchain, on_draw, on_draw_indexed, on_indirect, capture::on_dispatch, nullptr,
-	capture::on_clear_target, capture::on_clear_depth, capture::on_copy_resource, capture::on_copy_texture,
+	capture::on_clear_target, capture::on_clear_depth, on_copy, capture::on_copy_texture,
 	capture::on_resolve, nullptr, nullptr, nullptr, nullptr, on_present, on_samplers, draw_overlay,
 #endif
 };

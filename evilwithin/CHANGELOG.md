@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.2 — 2026-12-14
+
+- Run DLAA and Super Resolution with the game's post effects off (`r_skipGlare 1`,
+  as set by "no post processing" config edits). 1.0.1 never evaluated then.
+- New **Disable game post effects** checkbox, off by default, applied live.
+- User-confirmed in the development build; exact release binary unplayed.
+
 ## 1.0.1 — 2026-12-11
 
 - Support motion blur OFF through lighting/fog camera history on the GPU.

@@ -319,3 +319,21 @@ lighting/fog history and evaluation at 2560x1440. A later log also showed
 The user explicitly requested official (non-pre-release) publication of 1.0.1 on
 both platforms. The exact single-file package remains unplayed, and the notes
 retain that distinction; no long-session or setting-change crash fix is claimed.
+
+## Post effects off (`r_skipGlare`, 2026-12-14)
+
+With `r_skipGlare "1"` in `the evil withinConfig.cfg` the final post pass
+(`11e93968`) is replaced by a plain copy shader (`03405b20`, also used earlier in
+the frame, so it cannot be the trigger). The add-on then never evaluated. It now
+runs at the final blit (`b95da120`) when no composite ran, and takes the scene
+depth for jitter from the source of the depth copy the camera passes read.
+The user confirmed "it works now" with the cvar set (2026-12-14); modes not specified.
+
+One access violation inside `EvilWithin.exe` happened the same day with the cvar
+set and the previous build installed, with no add-on frame on the faulting stack.
+Cause unknown.
+
+Development builds also offer unsaved test boxes for `r_skipLensFlareSurfaces`,
+`r_skipEmissiveGlare`, `r_skipPostProcessNoise` and `r_screenGrainAmount`. The
+user reports the game works with all of them (2026-12-14); which of them change
+the picture was not reported.

@@ -1,1 +1,1 @@
-Adds DLAA and DLSS Super Resolution to The Evil Within (2014) through ReShade. Version 1.0.1 supports Motion Blur OFF. Includes render scale presets, sharpness, extra jitter and texture mip bias. Requires an NVIDIA RTX GPU.
+Adds DLAA and DLSS Super Resolution to The Evil Within (2014) through ReShade. Works with motion blur and post effects off. Includes render scale presets, sharpness, extra jitter and texture mip bias. Requires an NVIDIA RTX GPU.

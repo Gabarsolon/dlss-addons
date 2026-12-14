@@ -1,6 +1,5 @@
-1.0.1 - Motion Blur OFF support
-Reconstructs camera motion from lighting/fog history on the GPU when the native
-motion-blur camera pass is absent. Retains the native path when available and
-resets history across camera gaps, source changes and size changes. Saved
-settings and defaults are preserved. User-confirmed in the development core;
-the exact single-file build and long sessions have not been played.
+1.0.2 - Post effects off support
+DLAA and Super Resolution now run with the game's post effects off
+(r_skipGlare 1). New "Disable game post effects" checkbox, off by default,
+applied live. Saved settings are preserved. Confirmed in the development build;
+the exact single-file build has not been played.

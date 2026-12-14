@@ -1,10 +1,10 @@
 # The Evil Within (2014) DLAA and Super Resolution
 
-[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1) · [Nexus Mods](https://www.nexusmods.com/theevilwithin/mods/76)
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.2) · [Nexus Mods](https://www.nexusmods.com/theevilwithin/mods/76)
 
-**Release 1.0.1.** [Download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.1).
-**Motion Blur OFF is now supported.** The user confirmed the new development
-core runs DLAA with blur off; the exact single-file package has not been played.
+**Pre-release 1.0.2.** [Download](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.2).
+Works with the game's post effects off and with motion blur off. Both were
+user-confirmed in development builds; the exact 1.0.2 binary has not been played.
 Keep the game's anti-aliasing set to **FXAA**. See [INSTALL.txt](INSTALL.txt) and
 [RELEASE_NOTES.md](RELEASE_NOTES.md) for setup and tested limits.
 
@@ -53,6 +53,9 @@ less on earlier frames there and blends the current frame back in; 0 turns it of
   textures are virtual textures sampled through a page table; its sampler is not
   anisotropic, so only **Every sampler with mips (page tables too)** (the default)
   sharpens them. The other targets leave them blurry.
+- **Disable game post effects** (off by default): sets the game's `r_skipGlare`
+  live, removing its final grading, grain, glare and lens pass. DLSS then runs at
+  the final screen blit. Unticked, a value set in the game's own config stays.
 - **Borderless window**: drops the window frame and moves it to the monitor's top left.
   Keeps the client size; set the game's resolution to the desktop's. Untested.
 
@@ -76,6 +79,7 @@ These apply to a new INI or a missing setting. Existing saved choices take prece
 | Extra mip bias | -0.50 |
 | Mip bias target | Every sampler with mips, including page tables |
 | Borderless window | Off |
+| Disable game post effects | Off |
 | Disable vsync | Off |
 | Enable hotkeys | On |
 | Development jitter inversion X/Y | Off; not saved |
@@ -93,13 +97,13 @@ changes reset temporal history.
 
 The user confirmed the hot-swapped development core runs DLAA with blur off.
 The shader math passed isolated D3D11 software and NVIDIA hardware checks.
-The exact single-file 1.0.1 package remains unplayed; gameplay testing used the development core.
+The exact single-file 1.0.2 package remains unplayed; gameplay testing used the development core.
 It does not establish a fix for the crash reported while changing motion blur.
 
 ### Build and hot reload
 
 The public package is built with `build_release.bat`, then
-`python tools\package_release.py`. Output is in `build/release/1.0.1/`.
+`python tools\package_release.py`. Output is in `build/release/1.0.2/`.
 This uses the same rendering path as the standalone build below, but compiles
 out F11 captures, development inversion controls, draw diagnostics, benchmark
 file polling and memory CSV diagnostics. F8 and Enable hotkeys remain available.

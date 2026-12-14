@@ -1,4 +1,4 @@
-The Evil Within (2014) - DLAA and DLSS Super Resolution 1.0.1
+The Evil Within (2014) - DLAA and DLSS Super Resolution 1.0.2
 Windows x64, Direct3D 11. Not for The Evil Within 2.
 
 Requirements
@@ -20,11 +20,13 @@ Install
    this mod's development build, replace tewdlss.addon64 and remove the old
    tewdlss_core.dll. Keep tewdlss.ini to preserve your settings.
 6. In the game's graphics options choose Anti-Aliasing: FXAA. Motion Blur may
-   be ON or OFF; 1.0.1 reconstructs motion from lighting/fog when blur is off.
+   be ON or OFF; 1.0.1 and later reconstruct motion from lighting/fog when blur is off.
 7. Open ReShade with Home and select The Evil Within DLSS.
    Choose DLAA (100%) for native resolution, or a Super Resolution render scale.
 
 Use
+Disable game post effects (off by default) turns off the game's grading, grain,
+glare and lens pass through r_skipGlare. DLSS keeps working either way.
 F8 toggles DLSS/DLAA. Enable hotkeys at the bottom of the add-on panel disables
 all add-on shortcuts. Overlay controls remain usable with hotkeys disabled.
 The release has no F11 capture or development controls.
@@ -37,6 +39,7 @@ Fresh-install defaults: DLSS/DLAA enabled, Extra jitter ON at 100% strength,
 Particle clarity OFF, Sharpness OFF, DLSS model Default (DLSS decides),
 Texture mip bias ON while upscaling, extra mip bias -0.50, applies to all
 samplers with mips (including page tables), Borderless OFF, Disable vsync OFF,
+Disable game post effects OFF,
 Enable hotkeys ON. Saved settings in tewdlss.ini take precedence.
 
 Known limits and testing
@@ -46,7 +49,8 @@ Low resolution does not guarantee an FPS gain or full GPU utilization.
 An initial in-game run supported the rapid-memory-growth fix, but long sessions
 are unverified. An earlier low-scale experiment crashed for an unknown reason.
 The user confirmed DLAA with blur OFF in the new development core on 2026-12-11.
-The exact 1.0.1 single-file package is unplayed; gameplay testing used the development core.
+Post effects off was confirmed in the development build on 2026-12-14.
+The exact 1.0.2 single-file package is unplayed.
 See RELEASE_NOTES.md for the full testing scope.
 
 Troubleshooting
