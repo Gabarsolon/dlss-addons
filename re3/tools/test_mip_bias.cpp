@@ -173,7 +173,7 @@ int main(int argc, char **argv) try {
         return code;
     };
     auto *vs_code = program("struct O{float4 p:SV_Position;float2 uv:TEXCOORD;};O main(uint id:SV_VertexID){O o;float2 p=float2((id<<1)&2,id&2);o.p=float4(p*float2(2,-2)+float2(-1,1),0,1);o.uv=p;return o;}", "vs_5_0");
-    auto *ps_code = program("Texture2D AlphaTranslucentOcclusionSSSMap:register(t0);Texture2D NormalRoughnessMap:register(t1);SamplerState s:register(s0);float4 main(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target{float2 coord=uv+float2(.01,.02);float4 c=AlphaTranslucentOcclusionSSSMap.Sample(s,coord);[branch]if(c.r>.3){discard;}return float4(c.r,c.a,NormalRoughnessMap.Sample(s,coord).r,1);}", "ps_5_0");
+    auto *ps_code = program("Texture2D AlphaTranslucentOcclusionSSSMap:register(t0);Texture2D SpecularMap:register(t1);SamplerState s:register(s0);float4 main(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target{float2 coord=uv+float2(.01,.02);float4 c=AlphaTranslucentOcclusionSSSMap.Sample(s,coord);[branch]if(c.r>.3){discard;}return float4(c.r,c.a,SpecularMap.Sample(s,coord).r,1);}", "ps_5_0");
     check(disassemble(ps_code->GetBufferPointer(),ps_code->GetBufferSize()).find("if_nz")!=std::string::npos, "branch-based discard regression");
     ID3D11VertexShader *vs = nullptr;
     ID3D11PixelShader *ps = nullptr;
@@ -182,6 +182,36 @@ int main(int argc, char **argv) try {
     const auto split=mip::split_material_reads(ps_code->GetBufferPointer(),ps_code->GetBufferSize());
     check(!split.bytes.empty() && split.source[15]==0 && split.plan.textures[15][0] && !split.plan.textures[15][1], "split shared material and normal sampler");
     check(SUCCEEDED(device->CreatePixelShader(split.bytes.data(), split.bytes.size()*4, nullptr, &ps)), "rewritten pixel shader validation");
+    {
+        // Opaque material (no discard): colour maps take a biased fork in place, the normal map only in its red/green; BaseMetalMap and other maps stay native.
+        auto *opaque_code = program("Texture2D BaseColorMap:register(t0);Texture2D NormalRoughnessMap:register(t1);Texture2D BaseMetalMap:register(t2);SamplerState s:register(s0);float4 main(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target{return BaseColorMap.Sample(s,uv)+NormalRoughnessMap.Sample(s,uv)+BaseMetalMap.Sample(s,uv);}", "ps_5_0");
+        const auto opaque=mip::split_material_reads(opaque_code->GetBufferPointer(),opaque_code->GetBufferSize());
+        check(!opaque.bytes.empty() && opaque.source[15]==0 && opaque.plan.textures[15][0] && opaque.plan.textures[15][1] &&
+            !opaque.plan.textures[15][2] && opaque.plan.blocked[0], "opaque colour and normal maps use biased fork");
+        ID3D11PixelShader *opaque_ps=nullptr;
+        check(SUCCEEDED(device->CreatePixelShader(opaque.bytes.data(),opaque.bytes.size()*4,nullptr,&opaque_ps)), "opaque rewritten shader validation");
+        const auto text=disassemble(opaque.bytes.data(),opaque.bytes.size()*4);
+        check(text.find("t0.xyzw, s15")!=std::string::npos && text.find("t1.xyzw, s15")!=std::string::npos &&
+            text.find("t1.xyzw, s0")!=std::string::npos && text.find("t2.xyzw, s0")!=std::string::npos && text.find("t2.xyzw, s15")==std::string::npos,
+            "opaque colour redirected in place, normal map sampled native and biased");
+        check(text.find("mov r")!=std::string::npos && text.find(".xy, r")!=std::string::npos, "normal channels copied from the biased sample");
+        // World material: the shader starts by normalising the world normal, so the biased
+        // normal is blended in by orientation (walls take it, floors keep native normals).
+        auto *wall_code = program("Texture2D NormalRoughnessMap:register(t0);Texture2D BaseMetalMap:register(t1);SamplerState s:register(s0);float4 main(float4 p:SV_Position,float3 n:INTERPOLATOR0,float2 uv:TEXCOORD):SV_Target{float3 m=normalize(n);float4 t=NormalRoughnessMap.Sample(s,uv);float4 b=BaseMetalMap.Sample(s,uv);return float4(m*t.xyz+b.xyz,t.w*b.w);}", "ps_5_0");
+        const auto wall=mip::split_material_reads(wall_code->GetBufferPointer(),wall_code->GetBufferSize());
+        ID3D11PixelShader *wall_ps=nullptr;
+        check(!wall.bytes.empty() && SUCCEEDED(device->CreatePixelShader(wall.bytes.data(),wall.bytes.size()*4,nullptr,&wall_ps)), "orientation-gated shader validation");
+        const auto wall_text=disassemble(wall.bytes.data(),wall.bytes.size()*4);
+        check(wall_text.find("mad_sat r")!=std::string::npos && wall_text.find("|v1.y|")!=std::string::npos && wall_text.find(", -r")!=std::string::npos && wall_text.find("t1.xyzw, s15")==std::string::npos,
+            "biased normal blended in by orientation; BaseMetalMap stays native");
+        if (wall_ps) wall_ps->Release();
+        wall_code->Release();
+        opaque_ps->Release(); opaque_code->Release();
+        // Rain-wet surface: its normals stay native so wet reflections are not broken up.
+        auto *wet_code = program("Texture2D NormalRoughnessMap:register(t0);Texture2D WetFloor_Mask:register(t1);SamplerState s:register(s0);float4 main(float4 p:SV_Position,float2 uv:TEXCOORD):SV_Target{return NormalRoughnessMap.Sample(s,uv)+WetFloor_Mask.Sample(s,uv);}", "ps_5_0");
+        check(mip::split_material_reads(wet_code->GetBufferPointer(),wet_code->GetBufferSize()).bytes.empty(), "wet surface normals stay native");
+        wet_code->Release();
+    }
     const auto both = split.plan;
     check(SUCCEEDED(device->CreatePixelShader(ps_code->GetBufferPointer(),ps_code->GetBufferSize(),nullptr,&unmodified_ps)), "original material shader");
     re3::Metadata metadata;

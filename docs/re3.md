@@ -228,12 +228,83 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
   whole body is the discard) fixed it, and the user confirmed the result in play.
   0.1.4 ships this as the default (target 3). Cost, measured
   after the release (RTX 5060 Laptop, 2560x1440, camera still, four 600-frame
-  turns per mode, frame times from a development core), mean frame time off
+  turns per mode, `re3dlaa_perf.txt` in a development core), mean frame time off
   / trilinear / selective: Quality 8.65 / 8.76 / 8.80 ms, Performance 7.51 / 7.45
   / 7.74 ms. Time in the bind callbacks, summed over threads, was about 0.44 ms a
   frame for off and trilinear and 1.24 ms for selective (about 6,000 calls).
   F11 now records the mip checkbox, target, bias offset, test sampler mask, scale,
   model and sharpness, plus geometry SRVs, texture flags and sampler settings.
+- **Selective missed brick walls (2026-12-15):** Selective biased only the alpha
+  test, so opaque walls kept native sampling. Back-buffer shots at Ultra
+  Performance (bias -1.31, camera still, wall left of Jill in the alley; detail =
+  mean absolute neighbour difference x1000) gave off 8.69, selective 8.73 / 8.58,
+  all 9.18 / 9.13. Biasing only the colour maps (`BaseColorMap`, `AlbedoMap`,
+  `DiffuseMap`, `BaseMetalMap`) left the wall at 8.37: its detail is in
+  `NormalRoughnessMap`. Adding that map gave selective 9.24 / 9.22 against all
+  9.14. Selective now redirects those reads in place to a forked, biased sampler
+  in every shader; other maps sharing the sampler stay native. The user checked
+  brick walls and the truck's reflections in play and found both fine, so the
+  earlier truck sheen is not attributed to `NormalRoughnessMap` or
+  `BaseMetalMap` colour. Dev triggers used: `re3dlaa_mip_target.txt` (0..3,
+  not saved), `re3dlaa_test_mip.txt`, `re3dlaa_setscale.txt`, `re3dlaa_shot.txt`.
+  Later the same day, with the bias at its full strength (see the mip ratio fix
+  below), the user saw the truck front, a bicycle's white frame and the asphalt
+  lose their reflections with Selective and All alike, and get them back only with
+  mip bias off. Bicycle frame luminance at Ultra Performance, 3 shots each, one
+  core build per list: off 0.3497, colour maps only 0.3495, colour +
+  `NormalRoughnessMap` 0.3472, colour + `BaseMetalMap` 0.3421, both 0.3376.
+  `BaseMetalMap` was dropped from Selective (0.3465 after). All mode still biases
+  it. The road patch was too noisy to rank. The user then still saw the wet
+  asphalt and a bin bag lose their sheen. Selective now keeps the native
+  `NormalRoughnessMap` sample and adds a biased one into a spare temp register;
+  a `mov` copies only the destination components fed by texture red/green (the
+  normal) over the native result. Reads with a non-temp or relative destination
+  stay native. Bicycle frame after: 0.3498 against 0.3480 with bias off.
+  The road and pavement next to Jill still lost their light reflections: they
+  draw with wet-floor shaders (`WetFloor_Normal`, `WetFloor_Mask`,
+  `RainRipples_AreaMap` next to `NormalRoughnessMap`). Shaders binding a
+  `RainRipples` or `WetFloor` texture now keep native normals; four-frame averages
+  then showed the pavement highlight and road streaks as with bias off. That
+  also caught the alley brick walls (shader `29b645bd` binds `RainRipples_AreaMap`
+  without `WetFloor`), which lost detail again; the rule now looks for `WetFloor`
+  only. Wall detail after (Laplacian mean, 3 frames): 0.0058 off, 0.0075 Selective.
+- **Graffiti stays soft at Ultra Performance (inherent).** The alley graffiti
+  (`BaseMetalMap` colour) did not change with All mode and an extra -3 mip bias
+  (dev trigger `re3dlaa_mip_offset.txt`), while the boxes and bricks next to it
+  did: the graffiti already samples its top mip, so only render resolution limits
+  it. Crop detail: bias off 0.0084, Selective 0.0090, All 0.0101, DLAA 0.0236.
+  `BaseColorMap` appears in almost no world shader; `BaseMetalMap` is the world's
+  colour map. Biasing only its red/green/blue (second sample, alpha native) was
+  tried: the user saw the truck reflections vanish again, so it stays native.
+- **Road reflections and brick share one shader.** With the `WetFloor`-only rule
+  the road lost its reflections again. A dev trigger `re3dlaa_hide_shader.txt`
+  (hex hashes; draws them with a magenta marker shader) showed `29b645bd` draws
+  the whole street: road, pavement and walls. Its `NormalRoughnessMap` holds the
+  normal in red/green/blue and roughness in alpha (written to the G-buffer times
+  a material scale). A roughness gate (saturate(r*5 - 3)) brought the road back
+  but blurred the alley wall and graffiti again: a threshold sweep with the weight
+  written into the normal showed brick at 0.3-0.5, the road's range. Selective now
+  gates on orientation instead. 74 captured material shaders, `29b645bd` among
+  them, start by normalising their first interpolated input: the world normal (Y
+  up; the shader swaps Y and Z when it encodes the normal into the G-buffer). The edit
+  emits `add` (biased - native), `mad_sat` weight = saturate(2 - 3.33*|normal.y|),
+  `mad` back into the native register. Shaders without that start take the full
+  normal bias. A weight map (debug weight vs all-0 / all-1) showed the alley walls
+  at 1 with the Y component; with Z the left wall was 0. Dev trigger
+  `re3dlaa_gate.txt "<scale> <offset> [debug] [component]"` re-edits shaders.
+  The user then saw the wall sharp but the graffiti still soft. The magenta marker
+  showed the graffiti is part of `29b645bd`'s wall material (no separate decal
+  shader), so its colour is `BaseMetalMap`. That map's colour is now biased again,
+  but only in orientation-gated shaders, multiplied by saturate(2 - 4*metalness)
+  (metalness from the native alpha). The user saw no change on the graffiti, and
+  a zoomed marker showed why: the graffiti stays visible over the magenta wall, so
+  it is a separate decal drawn later, and All mode with an extra -3 bias (every
+  pixel-shader sampler) did not change it either. It is limited by render
+  resolution. The `BaseMetalMap` colour bias was reverted (the code path stays,
+  unused). The `LightDecal` material shaders (`5a45d53f` and variants) read their
+  decal atlases `tBaseAlpha`/`tNormalRoughness` at a fixed level of detail (LOD 0).
+  The dev core logs `mipshader <hash> edited=<0|1> <texture names>` per analysed
+  pixel shader.
   Development mip-test triggers honour Enable hotkeys. Host API version 4 was
   installed once with the game closed. Later revisions were core-only hot swaps.
   Streaming, RenoDX interaction, shader
@@ -276,6 +347,49 @@ Laptop, 2560x1440, Steam `dx11_non-rt`).
   be read from REFramework Lua (access violation). Open: engine LOD and culling by
   projected size. A fix would need changing game code, so Quality or Balanced
   presets are the practical answer.
+- **SSR and SSAO at low render scale (2026-12-15):** `via.render.SSRControl` and
+  `via.render.SSAOControl` hold the same values at every scale. SSR is already at its
+  highest (`Type=HighQuality`, `ResolvePoint=4`) and exposes no resolution. SSAO runs at
+  half the render resolution (`HalfResolution=true`), so at 50% it has a quarter of the
+  output's pixels and distant detail (window recesses, building edges) fades. Finding it:
+  final-image comparisons were too noisy (idle animation, fire), and a pass dump (F12 or
+  `re3dlaa_dump.txt`) at 100% and Ultra Performance, followed region by region, showed the
+  G-buffer identical and the first difference in the final AO `d76434d8` (chain:
+  `4c7d4f53` depth, `356452cf` deinterleave, `c6123408`/`a075960c`/`eaf49e5f`/`f75b1e5f`,
+  `d76434d8`), then lighting `ce702d05`. Distant building in the alley, final AO mean / p10
+  (lower = more occlusion): 100% 0.723 / 0.400, 50% 0.828 / 0.620, Ultra Performance
+  0.879 / 0.718. With `HalfResolution=false`: 50% 0.720 / 0.392 (matches 100%), Ultra
+  Performance 0.780 / 0.525. `AORadius` and `AOProjectionScale` x3, `SampleQuality`,
+  `FilterQuality` change nothing; `Interleave=false` flattens the AO. The game writes the
+  SSAO values again between `BeginRendering` and `PrepareRendering`, so `re3dlaa.lua` sets
+  `HalfResolution=false` right before both, every frame, while Image Quality is below 100%
+  and the overlay option is on (third field of `re3dlaa_scale.txt`). HBAO+ uses its own
+  passes; the switch does nothing there. Earlier dead ends: SSAO `set_Enabled(false)`,
+  per-light `ShadowLodBias`, `GlobalLodSettings` projected-area sizes, Fog, bloom and other
+  post components, mip bias: none moved the building. Dev probes: `re3/tools/re3dlaa_fx_*.lua`,
+  `re3dlaa_lod_probe.lua`, run through the `re3_rpc.lua` runner in the game folder.
+- **SSR off below 512 render lines (2026-12-15):** the SSR chain (`845b5edf`, trace `eb986831`,
+  `9d87ef6c` mips, `8948a89b`, `8bf6b4d8`, `2777b4b2`/`79e22b32` indirect, resolve `a98427a1`)
+  runs at 100% and 50% and not at all at Ultra Performance at 1440p. Rates set from Lua:
+  1217x509 off, 1223x512 on, so the game drops SSR below 512 render lines (width or pixel
+  count not separated: only one aspect tested). `SSRControl.set_Enabled(false)` leaves the passes
+  running; `set_Type(1)` (Disable) removes them. Fix: `re3dlaa.lua` raises the rate to
+  `512.5 / MainView height` while upscaling (fourth field of `re3dlaa_scale.txt`, option
+  KeepSSR). The MainView `get_Size` is the game's output (3440x1440), `get_WindowSize` the
+  window. Whether the fire's glints on the asphalt come back is not settled: at 100%, SSR
+  off left that patch nearly unchanged, and fire flicker and idle motion swamp single shots.
+  Dev: `re3/tools/reload_script.ps1` reloads the script live (REFramework has no Lua reset).
+- **Fire on the asphalt at Ultra Performance (2026-12-15):** measured over 8 frames in the patch
+  under the alley fire (warm energy R-B, Laplacian detail, temporal std). DLAA 0.041 / 0.034,
+  Performance 0.036 / 0.035, Ultra Performance 0.034 / 0.032, game TAA at Ultra Performance
+  0.036 / 0.008. None of these moved it: SSR on or off (at 100% too: it is not SSR there, the
+  glow is the fire and its light on the wet ground), SSR `JitteringEnable`, mip bias target,
+  the particle bias mask (`re3dlaa_particle.txt` dev trigger). Particles draw at full render
+  resolution. What is left is the render resolution itself.
+- **Mip bias was too weak with a small window (fixed 2026-12-15):** the render ratio was taken
+  against the back buffer. Through Parsec the window was 2016 wide while the game rendered for
+  3440, so Ultra Performance got -1.22 instead of -1.99. It now uses the DLSS output width.
+  The DLAA/SR decision still compares with the back buffer.
 - **Super Resolution did nothing with the game's own Image Quality:** when the
   scale comes from the REFramework script the upscale draw is `aff99b25` (source
   in `t1`, before the HUD). When it comes from the game's option, the upscale is a

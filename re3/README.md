@@ -1,6 +1,6 @@
 # Resident Evil 3 (2020) DLAA and DLSS, DX12 ray tracing and DX11 non-RT
 
-**Pre-release 0.2.1.** Tested in the development build at 2560x1440 with
+**Pre-release 0.2.2.** Tested in the development build at 2560x1440 with
 RenoDX HDR. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for limitations and
 [INSTALL.txt](INSTALL.txt) for setup.
 
@@ -19,6 +19,13 @@ used. Do not run it together with another DLSS add-on.
 In the ReShade overlay: **DLSS** (F8 or F9), **Render scale** (Game setting, DLAA, Quality,
 Balanced, Performance, Ultra Performance; needs REFramework and
 `reframework\autorun\re3dlaa.lua`), **DLSS model** (default: DLSS's own choice), **Bloom** (on by default, controls both the game's bloom and the narrow glow around reconstructed lights),
+**Full-resolution SSAO while upscaling** (on; below 100% Image Quality the game's SSAO runs at the full
+render resolution instead of half, so distant ambient occlusion keeps its detail. Performance 50% then
+matches 100% and Ultra Performance gets most of the way; it only affects the game's SSAO option, not
+HBAO+; needs REFramework; frame-time cost not measured),
+**Keep reflections at low render scale** (on; the game skips screen-space reflections when it
+renders fewer than 512 lines, so while upscaling Image Quality is raised just enough to keep 512:
+Ultra Performance becomes 35.6% at 1440p and 47.4% at 1080p; needs REFramework),
 **Native resolution in cutscenes** (on; cutscenes have no TAA pass, so DLSS cannot run there: Image
 Quality goes to 100% while one plays and returns to the Render scale afterwards; needs REFramework),
 **Highlight limit** (default 1000, the maximum: practically no limit; 0 = off; caps the luminance of the colour DLSS reads (DLAA) or the game's TAA input
@@ -33,11 +40,20 @@ plus **Extra mip bias**, default -0.5) and
 
 **Mip bias applies to** defaults to **Selective material textures**. It applies
 the bias to a separate alpha-test calculation for recognised opacity maps, so
-fine fence openings stay while the game's original samples still supply colour,
-normals, roughness, metalness and other lighting inputs. Shaders without a
-supported alpha-test path keep their original sampling. The fence and the
-reflections were checked in play in one area; the in-game performance cost of
-this mode has not been measured. Upgrades keep a saved selection: pick the new
+fine fence openings stay. Recognised material colour and normal maps
+(`BaseColorMap`, `AlbedoMap`, `DiffuseMap`) also take the bias, and so do the
+normal channels of `NormalRoughnessMap` on walls (a second, biased sample supplies
+red and green, blended in by surface orientation: full on vertical surfaces, none
+on floors; roughness itself stays native), so brick and similar walls keep their
+detail while wet roads and pavements keep their reflections. Wet floors
+(shaders with `WetFloor` maps) keep native normals. `BaseMetalMap` stays native:
+biasing it took reflections off the truck. Graffiti decals stay soft at low
+render scales; no mip bias changes them. Other textures
+sharing those samplers (specular, reflection, height and the rest) keep the
+game's original sampling, and so do shaders the rewrite cannot handle. The
+fence, a brick wall and the truck's reflections were checked in play; the
+in-game performance cost of this mode has not been measured since walls were
+added. Upgrades keep a saved selection: pick the new
 mode in the overlay if you changed the dropdown before. Texture mip bias remains
 enabled by default and only affects Super Resolution.
 
@@ -45,6 +61,9 @@ enabled by default and only affects Super Resolution.
 
 The menu and its settings are those of DirectX 11, with these differences:
 
+- **Full-resolution SSAO while upscaling** and **Keep reflections at low render
+  scale** act in DirectX 11 only; they were not tested in DirectX 12, where the
+  add-on leaves the game's SSAO and SSR as they are.
 - **Texture mip bias** is applied when the game creates its samplers, from the saved
   render scale. A new render scale or mip bias reaches textures after a restart.
   There is no "Mip bias applies to" choice: anisotropic and repeating trilinear
@@ -142,8 +161,10 @@ install both files with the game closed.
 `tools\test_mip_bias.bat` builds and runs offline D3D11 WARP tests using generated
 shaders and textures. These check selection, binding order, mode changes, reset,
 unload and reference ownership. A rendered pixel checks that finer alpha sampling
-changes the discard decision while colour and lighting outputs retain the game's
-original mip values. Passing a local shader directory also checks DXBC checksums
+changes the discard decision while other outputs retain the game's original mip
+values; an opaque material checks that colour maps and the normal channels of
+`NormalRoughnessMap` take the biased sampler while `BaseMetalMap` does not, and a
+wall material that the normal is blended in by orientation. Passing a local shader directory also checks DXBC checksums
 and creates rewritten shaders on WARP for driver validation, without writing game
 bytecode or disassembly into the repository. These checks do not replace testing
 fences and reflections in RE3.

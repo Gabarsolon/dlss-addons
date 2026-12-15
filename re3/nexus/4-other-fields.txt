@@ -1,10 +1,10 @@
 Game: Resident Evil 3 (2020)
-Version: 0.2.1
+Version: 0.2.2
 Category suggestion: Visuals / Graphics
-Main file: RE3DLSS-0.2.1.zip
-File name: RE3 DLSS and DLAA 0.2.1 (pre-release)
+Main file: RE3DLSS-0.2.2.zip
+File name: RE3 DLSS and DLAA 0.2.2 (pre-release)
 File description:
-Fixes random glow flicker around lights on DX12 with Extra jitter on. One file for DX12 ray tracing and DX11 non-RT. Requires ReShade with full add-on support and nvngx_dlss.dll. Select TAA in game.
+Sharper brick walls and material colour at low render scales while roads and metal keep their reflections; DX11 full-resolution SSAO and reflections kept at Ultra Performance. Requires ReShade with add-on support and nvngx_dlss.dll.
 
 Off-site requirements:
 ReShade with full add-on support: https://reshade.me

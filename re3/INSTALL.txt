@@ -1,4 +1,4 @@
-Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.2.1 (pre-release)
+Resident Evil 3 (2020) DLAA and DLSS Super Resolution 0.2.2 (pre-release)
 One add-on for both versions of the game: the current DirectX 12 version with ray
 tracing, and the Steam "dx11_non-rt" branch in DirectX 11.
 

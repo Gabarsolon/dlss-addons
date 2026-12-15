@@ -1,1 +1,1 @@
-https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.2.1
+https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.2.2

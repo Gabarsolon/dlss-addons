@@ -76,6 +76,60 @@ inline unsigned detail_channels(const char *name) {
     return 0;
 }
 
+// Material maps whose native samples take the bias in place, in any shader.
+// BaseMetalMap stays native: biasing it dimmed reflective surfaces (a bicycle's
+// white frame, a truck front) at Ultra Performance. Decals (graffiti) use
+// BaseMap / tBaseAlpha / BaseAlphaMap.
+inline bool colour_map(const char *name) {
+    if (!name) return false;
+    const std::string n(name);
+    for (const char *allowed : {"BaseColorMap", "AlbedoMap", "DiffuseMap", "BaseMap", "tBaseAlpha", "BaseAlphaMap"})
+        if (n.find(allowed)!=std::string::npos) return true;
+    return false;
+}
+
+// Texture channels that take the bias while the rest of the sample stays native.
+// Brick and similar surfaces take their detail from NormalRoughnessMap (colour
+// alone left them unchanged), but biasing the whole map dulled the sheen of wet
+// asphalt and bin bags. Only its normal (red, green) is biased. BaseMetalMap
+// stays fully native: biasing only its red/green/blue still took the truck's
+// reflections away.
+// BaseMetalMap: colour in red/green/blue, metalness in alpha. It stays native:
+// biasing it took the truck's reflections away, and a wall/non-metal-only colour
+// bias did not sharpen the alley graffiti (a decal that no bias changes). The
+// metal path below is kept for a later experiment; metal_map reads are not split.
+inline bool metal_map(const char *name) {
+    return name && std::string(name).find("BaseMetalMap")!=std::string::npos;
+}
+
+// One shader (29b645bd) draws road, pavement and brick walls alike, and their
+// roughness overlaps (brick 0.3-0.5), so neither shader nor roughness tells them
+// apart. Surface orientation does: sharper normals broke up the reflections on
+// floors, while walls need them. World material shaders start by normalising the
+// interpolated world normal (dp3 r, vN.xyz, vN.xyz; RE Engine is Y-up), and the
+// biased normal is blended in by weight = saturate(|vN.y| * gate_scale +
+// gate_offset): full on walls (|up| < 0.3), none on floors (|up| > 0.6). Shaders
+// without that start take the full normal bias.
+inline float gate_scale=-3.333f, gate_offset=2.0f;
+inline int gate_component=1;
+// Dev: write the gate weight into the normal channels, to see which surfaces pass.
+inline bool gate_debug=false;
+
+inline unsigned normal_channels(const char *name) {
+    if (!name) return 0;
+    const std::string n(name);
+    if (n.find("NormalRoughnessMap")!=std::string::npos) return 3u;
+    return 0u;
+}
+
+// Wet floors (road, pavement) mirror lights through their normals: sharper
+// normals broke up those reflections, so wet-floor shaders keep native normals.
+// RainRipples alone is not enough: rain-wettable brick walls bind it too and need
+// the sharper normals.
+inline bool wet_surface(const char *name) {
+    return name && std::string(name).find("WetFloor")!=std::string::npos;
+}
+
 struct Operand { unsigned type=~0u, index=~0u, index_word=~0u; };
 inline bool operand(const std::vector<uint32_t> &words, size_t &at, size_t end, Operand &value, unsigned depth=0, std::vector<unsigned> *temps=nullptr) {
     if (at>=end || depth>8) return false;
@@ -118,17 +172,24 @@ inline Split split_material_reads(const void *data, size_t size) {
     if (FAILED(D3DReflect(data,size,__uuidof(ID3D11ShaderReflection),reinterpret_cast<void **>(&reflection)))) return result;
     D3D11_SHADER_DESC desc{};
     reflection->GetDesc(&desc);
-    std::bitset<128> eligible;
-    std::array<unsigned,128> channels{};
+    std::bitset<128> eligible, colour;
+    std::array<unsigned,128> channels{}, normal{};
+    std::bitset<128> metal;
+    bool wet=false;
     for (UINT i=0;i<desc.BoundResources;++i) {
         D3D11_SHADER_INPUT_BIND_DESC binding{};
         if (SUCCEEDED(reflection->GetResourceBindingDesc(i,&binding)) && binding.Type==D3D_SIT_TEXTURE &&
-            binding.Dimension==D3D_SRV_DIMENSION_TEXTURE2D && binding.BindCount==1 && binding.BindPoint<128 && detail_channels(binding.Name)) {
-            eligible.set(binding.BindPoint); channels[binding.BindPoint]=detail_channels(binding.Name);
+            binding.Dimension==D3D_SRV_DIMENSION_TEXTURE2D && binding.BindCount==1 && binding.BindPoint<128) {
+            if (detail_channels(binding.Name)) { eligible.set(binding.BindPoint); channels[binding.BindPoint]=detail_channels(binding.Name); }
+            if (colour_map(binding.Name)) colour.set(binding.BindPoint);
+            normal[binding.BindPoint]=normal_channels(binding.Name);
+            if (metal_map(binding.Name)) metal.set(binding.BindPoint);
         }
+        if (SUCCEEDED(reflection->GetResourceBindingDesc(i,&binding)) && wet_surface(binding.Name)) wet=true;
     }
+    if (wet) normal.fill(0);
     reflection->Release();
-    if (eligible.none()) return result;
+    if (eligible.none() && colour.none() && std::none_of(normal.begin(),normal.end(),[](unsigned c){return c!=0;})) return result;
     size_t shader_chunk=~size_t(0);
     std::vector<uint32_t> program;
     for (unsigned i=0;i<container[7];++i) {
@@ -144,16 +205,30 @@ inline Split split_material_reads(const void *data, size_t size) {
     if (program.size()<2 || program[1]!=program.size() || program[0]>>16) return {};
     std::array<std::vector<uint32_t>,16> declarations;
     struct Read { unsigned sampler,texture,index,at; };
-    std::vector<Read> reads;
+    std::vector<Read> reads, colour_reads;
+    // A sample whose normal channels take a biased second sample: part is the
+    // destination mask of those channels, dst the destination operand's offset.
+    // metal: BaseMetalMap colour, weighted by its alpha component (dst component metal_c).
+    struct Partial { Read read; unsigned part, dst; bool metal; int metal_c; };
+    std::vector<Partial> partial_reads;
     size_t insert_at=0;
     size_t temps_at=0; unsigned temp_count=0;
     size_t last_discard=0;
+    // Input register of the interpolated surface normal, when the shader starts by normalising it.
+    int normal_input=-1; bool first_instruction=true;
     for (size_t at=2;at<program.size();) {
         const auto opcode=program[at]&0x7ff;
         size_t length=(program[at]>>24)&127;
         if (opcode==53) { if (at+1>=program.size()) return {}; length=program[at+1]; }
         if (!length || at+length>program.size()) return {};
         if (opcode==13) last_discard=at;
+        if (first_instruction && opcode<88 && opcode!=53) {
+            first_instruction=false;
+            // dp3 rA.x, vN.xyzx, vN.xyzx: plain tokens, 2 words per operand.
+            if (opcode==16 && length==7 && !(program[at]>>31) && ((program[at+3]>>12)&255)==1 && ((program[at+5]>>12)&255)==1 &&
+                !(program[at+3]>>31) && !(program[at+5]>>31) && program[at+4]==program[at+6] && ((program[at+3]>>20)&3)==1 && ((program[at+3]>>22)&7)==0)
+                normal_input=int(program[at+4]);
+        }
         if (opcode==4 || opcode==5 || opcode==120) return {}; // subroutine flow needs separate analysis
         if (opcode==104 && length==2) temps_at=at+1, temp_count=program[at+1]; // dcl_temps
         if (opcode==90) { // dcl_sampler
@@ -167,9 +242,29 @@ inline Split split_material_reads(const void *data, size_t size) {
             Operand dst,uv,t,s;
             const auto dst_at=pos;
             if (!operand(program,pos,at+length,dst)) return {};
+            const auto dst_end=pos;
             if (!operand(program,pos,at+length,uv)) return {};
             const auto texture_at=pos;
             if (!operand(program,pos,at+length,t) || !operand(program,pos,at+length,s)) return {};
+            if (t.type==7 && t.index<128 && colour[t.index] && s.type==6 && s.index<16 && s.index_word!=~0u)
+                colour_reads.push_back({s.index,t.index,s.index_word,unsigned(at)});
+            // Normal channels: only a plain temp destination with a write mask.
+            const auto dst_token=program[dst_at], resource_token=program[texture_at];
+            if (t.type==7 && t.index<128 && normal[t.index] && s.type==6 && s.index<16 && s.index_word!=~0u &&
+                dst.type==0 && dst_end-dst_at==2 && !(dst_token>>31) && (dst_token&3)==2 && ((dst_token>>2)&3)==0 &&
+                (resource_token&3)==2 && (((resource_token>>2)&3)==1 || ((resource_token>>2)&3)==2)) {
+                const auto mask=(dst_token>>4)&15, selection=(resource_token>>2)&3;
+                unsigned part=0; int metal_c=-1;
+                for (unsigned c=0;c<4;++c) {
+                    const auto channel=(resource_token>>(selection==1?4+2*c:4))&3;
+                    if ((mask&(1u<<c)) && (normal[t.index]&(1u<<channel))) part|=1u<<c;
+                    else if ((mask&(1u<<c)) && channel==3 && metal_c<0) metal_c=int(c);
+                }
+                const Read read{s.index,t.index,s.index_word,unsigned(at)};
+                if (metal[t.index]) { if (part && metal_c>=0) partial_reads.push_back({read,part,unsigned(dst_at-at),true,metal_c}); }
+                else if (part==mask) colour_reads.push_back(read);
+                else if (part) partial_reads.push_back({read,part,unsigned(dst_at-at),false,-1});
+            }
             if (t.type==7 && t.index<128 && eligible[t.index] && s.type==6 && s.index<16 && s.index_word!=~0u &&
                 dst.type==0 && dst.index_word!=~0u && (program[dst_at]&15)==2) {
                 const auto mask=(program[dst_at]>>4)&15;
@@ -185,12 +280,21 @@ inline Split split_material_reads(const void *data, size_t size) {
         }
         at+=length;
     }
-    std::erase_if(reads,[&](const Read &r){return r.at>=last_discard;});
-    if (reads.empty() || !last_discard || !insert_at || !temps_at || temp_count>2048) return {};
+    std::erase_if(reads,[&](const Read &r){return !last_discard || r.at>=last_discard;});
+    const bool alpha=!reads.empty();
+    if (!temps_at) partial_reads.clear();
+    std::erase_if(partial_reads,[&](const Partial &p){return p.metal && (normal_input<0 || gate_component<0);});
+    if ((!alpha && colour_reads.empty() && partial_reads.empty()) || !insert_at || (alpha && (!temps_at || temp_count>2048))) return {};
+    // The biased second sample of a partial read lands in one temp past the shader's own (and the alpha copies');
+    // the orientation weight in the one after.
+    const unsigned spare=alpha?temp_count*2:temp_count, weight=spare+1;
     std::array<int,16> fork; fork.fill(-1);
     std::vector<uint32_t> added;
     result.plan.valid=true; result.plan.blocked.set();
-    for (const auto &read:reads) {
+    std::vector<Read> all_reads(reads);
+    all_reads.insert(all_reads.end(),colour_reads.begin(),colour_reads.end());
+    for (const auto &partial:partial_reads) all_reads.push_back(partial.read);
+    for (const auto &read:all_reads) {
         if (declarations[read.sampler].empty()) return {};
         if (fork[read.sampler]<0) {
             int free=15;
@@ -255,9 +359,53 @@ inline Split split_material_reads(const void *data, size_t size) {
                 if (opcode==13 || clip_branch) { at+=length; continue; }
             }
         }
+        const Partial *partial=nullptr;
+        for (const auto &candidate:partial_reads) if (candidate.read.at==at) partial=&candidate;
+        if (partial) {
+            // Biased copy into the spare temp, before the native sample can overwrite its own coordinates.
+            const size_t copy_at=rewritten.size();
+            rewritten.insert(rewritten.end(),program.begin()+at,program.begin()+at+length);
+            rewritten[copy_at+partial->dst]=0x00100002u|(partial->part<<4);
+            rewritten[copy_at+partial->dst+1]=spare;
+            rewritten[copy_at+(partial->read.index-at)]=unsigned(fork[partial->read.sampler]);
+        }
         const size_t original_at=rewritten.size();
         rewritten.insert(rewritten.end(),program.begin()+at,program.begin()+at+length);
-        if (at+1==temps_at) rewritten[original_at+1]=temp_count*2;
+        if (at+1==temps_at) {
+            const unsigned temps=(alpha?temp_count*2:temp_count)+(partial_reads.empty()?0u:2u);
+            if (temps!=temp_count) rewritten[original_at+1]=temps;
+        }
+        if (partial) {
+            const auto dst_token=program[at+partial->dst], dst_index=program[at+partial->dst+1];
+            const auto part_dst=(dst_token&~0xF0u)|(partial->part<<4);
+            if (gate_component>=0 && normal_input>=0) {
+                uint32_t scale, offset; std::memcpy(&scale,&gate_scale,4); std::memcpy(&offset,&gate_offset,4);
+                rewritten.insert(rewritten.end(),{
+                    // add spare.part, spare, -dst
+                    0x08000000u,0x00100002u|(partial->part<<4),spare,0x00100e46u,spare,0x80100e46u,0x00000041u,dst_index,
+                    // mad_sat weight.x, |vN.c|, scale, offset
+                    0x0a002032u,0x00100012u,weight,0x8010100au|(unsigned(gate_component)<<4),0x00000081u,unsigned(normal_input),0x00004001u,scale,0x00004001u,offset});
+                if (partial->metal) {
+                    const float metal_scale=-4.0f, metal_offset=2.0f; uint32_t ms, mo;
+                    std::memcpy(&ms,&metal_scale,4); std::memcpy(&mo,&metal_offset,4);
+                    rewritten.insert(rewritten.end(),{
+                        // mad_sat weight.y, dst.<metalness>, -4, 2
+                        0x09002032u,0x00100022u,weight,0x0010000au|(unsigned(partial->metal_c)<<4),dst_index,0x00004001u,ms,0x00004001u,mo,
+                        // mul weight.x, weight.x, weight.y
+                        0x07000038u,0x00100012u,weight,0x0010000au,weight,0x0010001au,weight});
+                }
+                rewritten.insert(rewritten.end(),{
+                    // mad dst.part, spare, weight.xxxx, dst
+                    0x09000032u,part_dst,dst_index,0x00100e46u,spare,0x00100006u,weight,0x00100e46u,dst_index});
+                if (gate_debug) rewritten.insert(rewritten.end(),{0x05000036u,part_dst,dst_index,0x00100006u,weight});
+            } else {
+                // mov dst.part, spare: the normal channels come from the biased sample.
+                rewritten.insert(rewritten.end(),{0x05000036u,part_dst,dst_index,0x00100e46u,spare});
+            }
+        }
+        // Colour samples take the biased fork in place: native colour gets the bias.
+        for (const auto &read:colour_reads)
+            if (read.at==at) rewritten[original_at+(read.index-at)]=unsigned(fork[read.sampler]);
         if (at+length==insert_at) rewritten.insert(rewritten.end(),added.begin(),added.end());
         at+=length;
     }

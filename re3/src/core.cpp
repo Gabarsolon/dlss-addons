@@ -58,6 +58,14 @@ constexpr unsigned kModels[] = { 0, 5, 6, 10, 11, 12, 13 };
 // Render scale presets, applied by reframework/autorun/re3dlaa.lua. 0 keeps the game's setting.
 constexpr float kScales[] = { 0.0f, 1.0f, 0.6667f, 0.58f, 0.5f, 0.3333f };
 int g_scale = 0;
+// The game computes SSAO at half the render resolution; below 100% Image Quality the
+// REFramework script turns that off so AO keeps the detail it has at 100%.
+bool g_full_res_ao = true;
+// The game skips SSR when the render height is below 512 px; while upscaling the script
+// raises Image Quality just enough to stay at 512 (Ultra Performance at 1440p and below).
+bool g_keep_ssr = true;
+// Set by the DirectX 12 path: the SSAO and SSR changes are tested in DirectX 11 only.
+bool g_d3d12 = false;
 // Extra jitter: the game's own offset times (1 + strength), in its camera constants.
 std::atomic<uint64_t> g_camera_buffer{0};
 std::atomic<uint64_t> g_dlss_frame{~0ull};
@@ -322,7 +330,8 @@ void exchange_scale()
 	const unsigned long long now = GetTickCount64();
 	if (FILE *f = _wfopen((data + L"\\re3dlaa_scale.txt").c_str(), L"w"))
 	{
-		fprintf(f, "%.4f %llu", g_cutscene ? 1.0f : kScales[g_scale], now);
+		fprintf(f, "%.4f %llu %d %d", g_cutscene ? 1.0f : kScales[g_scale], now,
+			g_full_res_ao && !g_d3d12 ? 1 : 0, g_keep_ssr && !g_d3d12 ? 1 : 0);
 		fclose(f);
 	}
 	unsigned long long echo = 0;
@@ -904,7 +913,9 @@ bool replace_taa(command_list *cmd)
 				}
 				g_sr_prepared = frame();
 				g_dlss_frame = frame();
-				g_render_ratio = static_cast<float>(color.Width) / g_screen_width;
+				// Against the game's output (the DLSS target), not the back buffer: a window smaller
+				// than the game's resolution (streaming, windowed) would weaken the mip bias.
+				g_render_ratio = static_cast<float>(color.Width) / (g_dlss.out_width > color.Width ? g_dlss.out_width : g_screen_width);
 				g_ratio_frame = frame();
 				result = !g_keep_taa;
 				release(g_mask_resource);
@@ -1466,6 +1477,7 @@ void present(effect_runtime *runtime)
 {
 	if (runtime->get_device()->get_api() == device_api::d3d12)
 	{
+		g_d3d12 = true;
 		core12::present(runtime);
 		// The render scale goes to the REFramework script, as in DirectX 11.
 		// No TAA draw (cutscene, menu): DLSS cannot run, so ask for native size.
@@ -1480,7 +1492,11 @@ void present(effect_runtime *runtime)
 	#ifdef RE3_DEV
 	const bool down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
 	const bool dump_down = (GetAsyncKeyState(VK_F12) & 0x8000) != 0;
-	const bool dump_pressed = g_host.settings->hotkeys && dump_down && !g_dump_key_down;
+	// re3dlaa_dump.txt in the game folder starts the same pass dump as F12.
+	const std::wstring dump_file = std::wstring(g_host.dir) + L"\\re3dlaa_dump.txt";
+	const bool dump_requested = GetFileAttributesW(dump_file.c_str()) != INVALID_FILE_ATTRIBUTES && g_log == nullptr;
+	if (dump_requested) _wremove(dump_file.c_str());
+	const bool dump_pressed = (g_host.settings->hotkeys && dump_down && !g_dump_key_down) || dump_requested;
 	g_dump_key_down = dump_down;
 #else
 	const bool down = false; // capture is a development tool
@@ -1557,6 +1573,59 @@ void present(effect_runtime *runtime)
 			int value=-1;
 			if(fscanf_s(f,"%d",&value)==1&&(value==0||value==1))g_host.settings->enabled=value!=0;
 			fclose(f);_wremove(test_enabled_file.c_str());
+		}
+		// re3dlaa_mip_target.txt holds 0..3: switches the mip bias target for A/B shots (not saved).
+		const std::wstring mip_target_file = std::wstring(g_host.dir) + L"\\re3dlaa_mip_target.txt";
+		if (FILE *f = _wfopen(mip_target_file.c_str(), L"r")) {
+			int value = -1;
+			if (fscanf_s(f, "%d", &value) == 1 && value >= 0 && value <= 3) {
+				g_mip_target = value;
+				log("mip target test=%d", value);
+			}
+			fclose(f); _wremove(mip_target_file.c_str());
+		}
+		// re3dlaa_mip_offset.txt holds the extra mip bias for A/B shots (not saved).
+		const std::wstring offset_file = std::wstring(g_host.dir) + L"\\re3dlaa_mip_offset.txt";
+		if (FILE *f = _wfopen(offset_file.c_str(), L"r")) {
+			float value = 0.0f;
+			if (fscanf_s(f, "%f", &value) == 1 && value >= -3.0f && value <= 1.0f) {
+				g_mip_offset = value;
+				log("mip offset test=%.2f", value);
+			}
+			fclose(f); _wremove(offset_file.c_str());
+		}
+		// re3dlaa_hide_shader.txt holds hex pixel-shader hashes to draw without a pixel
+		// shader (empty clears), to see which surfaces a shader draws.
+		const std::wstring hide_file = std::wstring(g_host.dir) + L"\\re3dlaa_hide_shader.txt";
+		if (FILE *f = _wfopen(hide_file.c_str(), L"r")) {
+			std::unordered_set<uint32_t> hide;
+			unsigned value = 0;
+			while (fscanf_s(f, "%x", &value) == 1) hide.insert(value);
+			{ const std::lock_guard lock(g_mip_edits.mutex); g_mip_edits.hide = std::move(hide); }
+			log("hide shaders=%zu", g_mip_edits.hide.size());
+			fclose(f); _wremove(hide_file.c_str());
+		}
+		// re3dlaa_gate.txt holds "<scale> <offset> [debug] [component]" for the normal-bias orientation gate; shaders are re-edited.
+		const std::wstring gate_file = std::wstring(g_host.dir) + L"\\re3dlaa_gate.txt";
+		if (FILE *f = _wfopen(gate_file.c_str(), L"r")) {
+			float scale = 0.0f, offset = 0.0f;
+			int debug = 0, component = -1;
+			if (fscanf_s(f, "%f %f %d %d", &scale, &offset, &debug, &component) >= 2) {
+				mip::gate_scale = scale, mip::gate_offset = offset, mip::gate_debug = debug != 0, mip::gate_component = component;
+				g_mip_edits.clear();
+				log("gate test scale=%.2f offset=%.2f", scale, offset);
+			}
+			fclose(f); _wremove(gate_file.c_str());
+		}
+		// re3dlaa_particle.txt holds 0/1: switches the particle mask for A/B shots (not saved).
+		const std::wstring particle_file = std::wstring(g_host.dir) + L"\\re3dlaa_particle.txt";
+		if (FILE *f = _wfopen(particle_file.c_str(), L"r")) {
+			int value = -1;
+			if (fscanf_s(f, "%d", &value) == 1 && (value == 0 || value == 1)) {
+				g_particle_mask = value != 0;
+				log("particle mask test=%d", value);
+			}
+			fclose(f); _wremove(particle_file.c_str());
 		}
 		if (FILE *f = _wfopen(scale_file.c_str(), L"r"))
 		{
@@ -1783,6 +1852,14 @@ void overlay(effect_runtime *runtime)
 		WritePrivateProfileStringW(L"DLAA", L"CutsceneNative", g_cutscene_native ? L"1" : L"0", g_ini.c_str());
 	if (ImGui::IsItemHovered())
 		ImGui::SetTooltip("Cutscenes have no TAA pass, so DLSS cannot run there. Needs REFramework. While one plays,\nImage Quality goes to 100% and returns to your Render scale when gameplay resumes.");
+	if (ImGui::Checkbox("Full-resolution SSAO while upscaling", &g_full_res_ao))
+		WritePrivateProfileStringW(L"DLAA", L"FullResAO", g_full_res_ao ? L"1" : L"0", g_ini.c_str());
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("The game's SSAO runs at half the render resolution, so below 100%% Image Quality\ndistant ambient occlusion fades. This runs it at the full render resolution instead.\nNeeds REFramework and Ambient Occlusion set to SSAO (not HBAO+).");
+	if (ImGui::Checkbox("Keep reflections at low render scale", &g_keep_ssr))
+		WritePrivateProfileStringW(L"DLAA", L"KeepSSR", g_keep_ssr ? L"1" : L"0", g_ini.c_str());
+	if (ImGui::IsItemHovered())
+		ImGui::SetTooltip("The game turns screen-space reflections off when it renders fewer than 512 lines.\nWhile upscaling, Image Quality is raised just enough to keep 512 lines\n(Ultra Performance at 1440p and below). Needs REFramework.");
 	if (ImGui::Checkbox("Bloom", &g_bloom))
 		WritePrivateProfileStringW(L"DLAA", L"Bloom", g_bloom ? L"1" : L"0", g_ini.c_str());
 	if (ImGui::Checkbox("Skip game sharpening while upscaling", &g_skip_sharpening))
@@ -1840,6 +1917,8 @@ bool start(const re3::Host *host)
 	g_fix_distortion = GetPrivateProfileIntW(L"DLAA", L"FixDistortion", 1, g_ini.c_str()) != 0;
 	g_skip_sharpening = GetPrivateProfileIntW(L"DLAA", L"SkipSharpening", 1, g_ini.c_str()) != 0;
 	g_bloom = GetPrivateProfileIntW(L"DLAA", L"Bloom", 1, g_ini.c_str()) != 0;
+	g_full_res_ao = GetPrivateProfileIntW(L"DLAA", L"FullResAO", 1, g_ini.c_str()) != 0;
+	g_keep_ssr = GetPrivateProfileIntW(L"DLAA", L"KeepSSR", 1, g_ini.c_str()) != 0;
 	g_cutscene_native = GetPrivateProfileIntW(L"DLAA", L"CutsceneNative", 1, g_ini.c_str()) != 0;
 	g_mip_target = std::clamp(static_cast<int>(GetPrivateProfileIntW(L"DLAA", L"MipBiasTarget", kDefaultMipTarget, g_ini.c_str())), 0, 3);
 	log("Core started");

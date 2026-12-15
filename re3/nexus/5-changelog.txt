@@ -1,3 +1,9 @@
+0.2.2 - Sharper walls, SSAO and reflections at low render scale (DirectX 11)
+- Selective mip bias now also sharpens material colour maps and the normals of walls (brick). Floors, wet roads and metal keep the game's sampling, so their reflections stay.
+- New, DX11: Full-resolution SSAO while upscaling (on). The game's SSAO otherwise runs at half the render resolution.
+- New, DX11: Keep reflections at low render scale (on). The game turns SSR off below 512 rendered lines.
+- Fixed: mip bias was too weak when the window was smaller than the game's resolution.
+
 0.2.1 - Glow flicker fix
 - Fixed, DX12 with Extra jitter on: the glow around lights could flicker at random for single frames.
 
