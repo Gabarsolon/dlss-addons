@@ -129,6 +129,36 @@ lights after reconstruction, even at Sharpness 0. This runs before the HUD
 in DLAA and on the usual SR path. It skips the alternate upscale pass that
 already includes the HUD.
 
+## Optional: DLSS 5 Neural Rendering
+
+RE3 never calls DLSS itself, but this add-on does, so a DLSS NR build of
+OptiScaler can add NVIDIA's neural rendering pass on top of DLAA or Super
+Resolution without changes to the add-on. Tried in DirectX 11 only.
+
+1. Install and test this add-on first (TAA selected in game).
+2. Set the game's resolution to your screen resolution. With a lower game
+   resolution in a larger window, DLSS runs on the finished picture, menus
+   included, and NR adds colour fringes.
+3. Download [OptiScaler F5 DLSS-NR Multipass](https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases)
+   (tested: v0.1.42) and extract it beside `re3.exe`.
+4. Rename `OptiScaler.dll` to `winmm.dll`. Do not run its `setup_windows.bat`: it
+   takes `dxgi.dll`, which ReShade uses (REFramework keeps `dinput8.dll`).
+5. Put the NVIDIA NR runtime `nvngx_dlssnr.dll` in the same folder. It is in
+   neither download; that project's `INSTALL-DLSSNR.md` says which version your
+   GPU needs.
+6. In `OptiScaler.ini` set `Dx11Upscaler = dlss_12` (its DirectX 11 path that can
+   run NR), `OverlayMenu = true` (otherwise its menu does not appear in this game)
+   and `ShortcutKey = 0x22` (Page Down; REFramework uses Insert).
+7. In game, open OptiScaler's menu with Page Down and turn Neural Rendering on.
+   Keep "Generate before SR, apply after SR (DLSS)" off: at Performance and Ultra
+   Performance it makes the picture blurry and pixelated. Save Settings, then
+   check that `OverlayMenu` is still `true` in the ini.
+
+Tested on an RTX 5060 Laptop GPU (driver 621.47), DirectX 11, 2560x1440, DLAA and
+Super Resolution. Not tested: DirectX 12, other GPUs, frame-time cost. With
+OptiScaler installed, REFramework's own menu (Insert) may not open; the render
+scale script still works.
+
 ## Known game limitation
 
 At a lower render resolution the game itself draws some things less (parts of

@@ -3,7 +3,7 @@ Adds DLAA and DLSS Super Resolution to Resident Evil 3 (2020) through a ReShade 
 [b]Works with both versions of the game, from one file:[/b] the current DirectX 12 version with ray tracing, and the Steam dx11_non-rt branch in DirectX 11.
 
 [b]Version 0.2.2 (pre-release)[/b]
-Fixes random flicker of the glow around lights on DirectX 12 with Extra jitter on.
+DirectX 11: sharper brick walls and material colour at low render scales while wet roads and car paint keep their reflections, full-resolution SSAO, and reflections kept at Ultra Performance. Optional DLSS 5 Neural Rendering through OptiScaler: see the section near the end.
 
 Version 0.2.0 added the [b]DirectX 12 ray tracing version[/b]: DLAA, DLSS Super Resolution and the same menu as in DirectX 11, plus an experimental [b]Borderless HDR[/b] option.
 
@@ -65,6 +65,26 @@ Keep the game's FidelityFX CAS off. While upscaling, RenoDX's sharpening slider 
 "waiting for the game's TAA pass": set Anti-Aliasing to TAA.
 "The REFramework script is not answering": check reframework\autorun\re3dlaa.lua, then use Reset scripts in REFramework.
 For reports include [b]re3dlaa.log[/b], ReShade.log, your GPU, driver and settings.
+
+[size=4][b]Optional: DLSS 5 Neural Rendering (NR)[/b][/size]
+RE3 never calls DLSS itself, but this add-on does, so a DLSS NR build of OptiScaler can add NVIDIA's neural rendering pass on top of DLAA or DLSS Super Resolution. Nothing in this add-on has to change. This is an optional extra by other authors; it was tried in DirectX 11 only.
+
+[list=1]
+[*]Install and test this add-on first (DLAA or Super Resolution working, TAA selected in game).
+[*]Set the game's resolution to your screen resolution (for example 2560x1440 on a 1440p screen). With a lower game resolution in a larger window, DLSS ends up running on the finished picture, menus included, and NR adds colour fringes.
+[*]Download [url=https://github.com/janblade/OptiScaler-F5-DLSSNR-Multipass/releases]OptiScaler F5 DLSS-NR Multipass[/url] (tested: v0.1.42) and extract it beside re3.exe.
+[*]Rename [b]OptiScaler.dll[/b] to [b]winmm.dll[/b]. Do not run its setup_windows.bat: it would take dxgi.dll, which ReShade uses (REFramework keeps dinput8.dll).
+[*]Put the NVIDIA NR runtime [b]nvngx_dlssnr.dll[/b] in the same folder. It is not included in either download; that project's INSTALL-DLSSNR.md says which version your GPU needs.
+[*]In [b]OptiScaler.ini[/b] set:
+[code]Dx11Upscaler = dlss_12
+OverlayMenu = true
+ShortcutKey = 0x22[/code]
+dlss_12 is OptiScaler's DirectX 11 path that can run NR. OverlayMenu = true makes its menu show up in this game, and 0x22 puts it on Page Down, because REFramework uses Insert.
+[*]Start the game, open OptiScaler's menu with Page Down and turn on Neural Rendering. Keep [b]"Generate before SR, apply after SR (DLSS)"[/b] off: at Performance and Ultra Performance it makes the picture blurry and pixelated. Use Save Settings to keep your choices, then check that OverlayMenu is still true in the ini.
+[/list]
+To remove it, close the game and delete winmm.dll, OptiScaler.ini, the OptiScaler folder and the nvngx_dlssnr files.
+
+Tested on an RTX 5060 Laptop GPU (driver 621.47) with the DirectX 11 version at 2560x1440, DLAA and Super Resolution. Not tested: DirectX 12, other GPUs, and the frame-time cost. With OptiScaler installed, REFramework's own menu (Insert) may not open; the render scale script still works. Problems with NR itself belong to the OptiScaler fork's authors.
 
 [size=4][b]Uninstall[/b][/size]
 Close the game and delete re3dlaa.addon64, re3dlaa.ini, re3dlaa.log and reframework\autorun\re3dlaa.lua.
