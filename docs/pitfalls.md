@@ -31,7 +31,7 @@ spending an evening on a symptom that has been seen.
 | Symptom | Cause | Game |
 |---|---|---|
 | One-pixel blue line at the bottom and right | Negative viewport offset leaves the first row and column unwritten | Watch Dogs |
-| Bright band along the bottom and right while moving | The same, smeared by fog and motion blur | AC Syndicate |
+| Bright band along the bottom and right while moving | The same, smeared by fog and motion blur. Fill the row and column before the game's motion blur, not just before DLSS | AC Syndicate, Watch Dogs |
 | Dark rims on edges | Depth correction took the neighbouring pixel's depth | AC Syndicate |
 | Black horizontal stripes in DLSS output (one frame in twelve) | Jitter given to DLSS beyond about half a pixel; suspected | AC Syndicate |
 

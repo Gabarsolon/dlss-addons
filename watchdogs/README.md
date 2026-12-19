@@ -1,13 +1,17 @@
 # Watch Dogs DLSS
 
-[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/watchdogs-v1.2.4) · [Nexus Mods](https://www.nexusmods.com/watchdogs/mods/630)
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/watchdogs-v1.2.5) · [Nexus Mods](https://www.nexusmods.com/watchdogs/mods/630)
 
 DLSS for Watch Dogs (2014, PC), as a ReShade add-on: DLAA at native resolution,
 or DLSS upscaling with the HUD and menus drawn at screen resolution. It uses the
 game's own colour, depth and velocity buffers. No optical-flow estimates.
 
-**Version: 1.2.4.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
+**Version: 1.2.5.** Tested on one PC only: 2560x1440, SDR and HDR (RenoDX),
 RTX 5060 Laptop GPU, Ubisoft Connect version.
+
+Version 1.2.5 fixes flickering along the bottom and right edges of the screen with
+motion blur on, when upscaling or with Windy City II. Stabilize distant lights is
+now off by default; a saved choice is kept.
 
 Version 1.2.4 stops profiler wires and other world markers showing through walls
 and characters, and finds the render scale setting in an older build of
@@ -87,7 +91,7 @@ ReShade overlay, Add-ons tab, **Watch Dogs DLSS**:
 | Texture mip offset | | Texture sharpness when upscaling, default -0.5. Higher is blurrier |
 | Depth of field | | The game has no option for it. Off removes the blur of distant things |
 | Stable depth of field | | Stops distant lights flickering in the blur when upscaling. Defaults off with Windy City II because its accumulation can ghost |
-| Stabilize distant lights | | Windy City II filter, on by default. Accumulates slow highlights feeding depth of field and bloom, including nearby street/shop lamps; some flicker can remain |
+| Stabilize distant lights | | Windy City II filter, off by default. Accumulates slow highlights feeding depth of field and bloom, including nearby street/shop lamps; some flicker can remain |
 | Car headlight shadows (Windy City II) | | Optional prepared asset switch. Restores the ten ordinary headlight shadow flags; changes apply at the next game launch |
 | Depth correction | | Leave on. Off brings back flicker in lights |
 | Sharpness | | 0 (off) to 1, RCAS applied to the DLSS output. Lower it if thin wires look jagged |

@@ -6,7 +6,7 @@ game's own colour, depth and motion vectors.
 | Game | Folder | GitHub | Nexus Mods |
 |---|---|---|---|
 | Need for Speed (2015) | [nfs2015](nfs2015) | [v1.0.0](https://github.com/Gabarsolon/dlss-addons/releases/tag/v1.0.0) | — |
-| Watch Dogs (2014) | [watchdogs](watchdogs) | [watchdogs-v1.2.4](https://github.com/Gabarsolon/dlss-addons/releases/tag/watchdogs-v1.2.4) | [Nexus Mods](https://www.nexusmods.com/watchdogs/mods/630) |
+| Watch Dogs (2014) | [watchdogs](watchdogs) | [watchdogs-v1.2.5](https://github.com/Gabarsolon/dlss-addons/releases/tag/watchdogs-v1.2.5) (pre-release) | [Nexus Mods](https://www.nexusmods.com/watchdogs/mods/630) |
 | Assassin's Creed Syndicate (2015) | [acsyndicate](acsyndicate) | [acsyndicate-v1.1.4](https://github.com/Gabarsolon/dlss-addons/releases/tag/acsyndicate-v1.1.4) | [Nexus Mods](https://www.nexusmods.com/assassinscreedsyndicate/mods/217) |
 | theHunter: Call of the Wild | [thehunter](thehunter) | [thehunter-v1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1) | [Nexus Mods](https://www.nexusmods.com/thehuntercallofthewild/mods/1253) |
 | Resident Evil 3 (2020), DX12 RT and DX11 non-RT | [re3](re3) | [re3-v0.2.2](https://github.com/Gabarsolon/dlss-addons/releases/tag/re3-v0.2.2) (pre-release) | [Nexus Mods](https://www.nexusmods.com/residentevil32020/mods/1671) |

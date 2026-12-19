@@ -193,7 +193,7 @@ bool g_quality_applied = false;
 bool g_dof_stable = true, g_dof_bound = false;
 std::atomic_bool g_windy_city2 = false;
 bool g_windy_dof_stable = false; // separate opt-in: accumulation ghosts with this mod
-bool g_windy_lights_stable = true; // accumulate slow highlights only in blur/glow inputs
+bool g_windy_lights_stable = false; // accumulate slow highlights only in blur/glow inputs
 ID3D11ComputeShader *g_dof_shader = nullptr;
 ID3D11ShaderResourceView *g_dof_original = nullptr, *g_dof_replacement = nullptr;
 struct BlurHistory
@@ -923,8 +923,6 @@ bool prepare(ID3D11DeviceContext *context, const D3D11_TEXTURE2D_DESC &desc, UIN
 	}
 	if (!create_feature(context, desc.Width, desc.Height, out_width, out_height))
 		return false;
-	if (desc.Width != out_width || g_created_late_resolve)
-		return true;
 	return create_strip(g_edge_column, desc, 1, desc.Height) && create_strip(g_edge_row, desc, desc.Width, 1);
 }
 
@@ -977,6 +975,13 @@ void finish(ID3D11DeviceContext *context, ID3D11UnorderedAccessView *target)
 	context->ClearState();
 }
 
+// Development capture of the exact colour handed to DLSS (after the edge fill).
+#ifdef WDDLSS_DEV
+void capture_dlss_input(ID3D11DeviceContext *context, ID3D11Resource *color);
+#else
+inline void capture_dlss_input(ID3D11DeviceContext *, ID3D11Resource *) {}
+#endif
+
 // At the game's temporal resolve: motion vectors and depth are built here. Returns
 // true when the game's draw must be skipped. In DLAA mode DLSS runs right away.
 bool at_resolve(ID3D11DeviceContext1 *context)
@@ -1028,12 +1033,15 @@ bool at_resolve(ID3D11DeviceContext1 *context)
 				context->Dispatch((g_width + 7) / 8, (g_height + 7) / 8, 1);
 				context->ClearState();
 				context->CopyResource(color, g_clean.resource);
+				// Also when DLSS runs late: the game's motion blur would smear an
+				// unrendered row or column into the picture before DLSS sees it.
+				fill_edges(context, color);
 
 				if (late_resolve())
 					done = true; // the frame stays unresolved, DLSS follows after the post processing
 				else
 				{
-					fill_edges(context, color);
+					capture_dlss_input(context, color);
 					done = evaluate(context, color);
 					if (done)
 					{
@@ -1161,6 +1169,8 @@ void compose(ID3D11DeviceContext *context, ID3D11Resource *source)
 		context1->ClearState();
 
 		const bool dlss = g_inputs_frame == g_frame;
+		if (dlss)
+			capture_dlss_input(context1, g_low_color.resource);
 		if (!dlss)
 		{
 			// A menu: only the HUD has to be at screen size.
@@ -2000,6 +2010,14 @@ void capture_sequence(ID3D11DeviceContext *context, uint32_t hash, bool ui)
 			log_line("Four-frame image sequence complete: wddlss-sequence-capture");
 		}
 	}
+}
+
+void capture_dlss_input(ID3D11DeviceContext *context, ID3D11Resource *color)
+{
+	if (!g_sequence_frames || !g_device || color == nullptr) return;
+	wchar_t name[96];
+	swprintf_s(name, L"frame-%02u-dlss-input", 4 - g_sequence_frames);
+	capture_resource(context, color, name, L"wddlss-sequence-capture");
 }
 
 void capture_hdr_pass(ID3D11DeviceContext *context, ID3D11PixelShader *shader)

@@ -1,5 +1,17 @@
 # Watch Dogs DLSS
 
+## 1.2.5 — 2026-12-19
+
+- Fix flickering along the bottom and right edges with motion blur on, when
+  upscaling or with Windy City II. The jitter can leave the last row or column of
+  the scene undrawn; it is now filled before the game's motion blur smears it.
+- Turn Stabilize distant lights (Windy City II) off by default. A saved choice is
+  kept.
+
+Validation: the user confirmed the flicker is gone in game through the
+development loader. The exact standalone binary has not had a separate gameplay
+session. The optional RenoDX HDR package remains at 1.2.1.
+
 ## 1.2.4 — 2026-12-07
 
 - Fix profiler wires and other depth-tested world markers showing through walls

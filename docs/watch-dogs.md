@@ -390,6 +390,40 @@ colour and the engine exposure. Current-frame markers prevent labeling stale
 motion/depth/DLSS outputs as a new engine-AA baseline. Existing files can remain
 in the capture folder; frame metadata and timestamps must be checked.
 
+## December 19: bottom edge flicker with motion blur
+
+A Nexus user reported flickering along the lower border; the user reproduced it
+with motion blur on only. When DLSS runs late (SR, or Windy City II in any
+mode), `at_resolve` skipped `fill_edges`, so the row left unrendered by a
+negative vertical jitter stayed about 45 times brighter than its neighbours.
+Motion blur smeared it several rows up before DLSS saw the frame, in the jitter
+phases with a negative offset only, hence the flicker.
+
+A first fix filled the edge in `compose` and did nothing, for two reasons: it ran
+after motion blur, and `prepare` never created the strip textures on the late
+path, so the copies silently failed. The strips are now always created and the
+fill runs at the resolve in both paths. The user confirmed the flicker is gone
+with motion blur on; released in 1.2.5. Development captures also save
+`dlss-input`, the colour given to DLSS.
+
+"Stabilize distant lights" is now off by default; saved choices are kept.
+
+## December 19: DXVK test
+
+DXVK 3.2.1 was chained behind ReShade's `dxgi.dll`: DXVK's `d3d11.dll`, its
+`dxgi.dll` renamed to `dxvk_dxgi.dll`, and `[PROXY]` `EnableProxyLibrary=1`,
+`ProxyLibrary=dxvk_dxgi.dll` in `ReShade.ini`. RenoDX, SR and Windy City II were
+active. ReShade, RenoDX and the add-on loaded, but:
+
+- DXVK hid the NVIDIA GPU and reported an AMD one (vendor 0x1002), so NGX
+  returned `dlss_available=0` and the add-on did nothing.
+- The user reported broken HDR. The swapchain was scRGB; cause not investigated.
+- The game crashed about 35 seconds after the swapchain was created, with
+  `VK_ERROR_DEVICE_LOST`.
+
+DXVK was removed. Frame rate was not compared. `dxgi.hideNvidiaGpu = False` was
+not tried, nor was DXVK without RenoDX and the add-on.
+
 ## Not fixed
 
 - Text on slowly turning tyres is blurry (probably no vectors for wheels; not
