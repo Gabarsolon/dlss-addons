@@ -1,14 +1,14 @@
 Game: Wolfenstein: The New Order
 Page: https://www.nexusmods.com/wolfensteintheneworder/mods/30
-Version: 0.1.0
-Category: Miscellaneous
-Main file: WNODLSS-0.1.0.zip
-File name: Wolfenstein TNO DLSS 0.1.0 - Pre-release
+Version: 0.1.1
+Category: Visuals and Graphics (set on the site)
+Main file: WNODLSS-0.1.1.zip
+File name: Wolfenstein TNO DLSS 0.1.1 - Pre-release
 File category: main
 Primary mod manager download: true
 Update mod version: true
 File description:
-First pre-release: DLAA and DLSS Super Resolution. Requires ReShade full add-on support (OpenGL), nvngx_dlss.dll and Screen Space Reflections on. Exact build unplayed.
+Fixes heavy blur with depth of field in Super Resolution, flickering menus and motion vectors. Turns MSAA off for DLSS. Window for the OptiScaler menu. To update, replace wnodlss.addon64.
 
 Upload the exact GitHub ZIP and compare SHA-256. No vendor binaries are bundled.
 Off-site requirements: https://reshade.me

@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <thread>
 #include <vector>
+#include <string>
 #include <unordered_set>
 #include <algorithm>
 #include <cmath>
@@ -51,6 +52,8 @@ constexpr int kModelCount = sizeof(kModels) / sizeof(kModels[0]);
 constexpr char kModelNames[] = "Default (DLSS decides)\0E (deprecated)\0F (deprecated)\0J\0K\0L\0M\0";
 unsigned g_model = 0;
 float g_jitter_strength = 1.0f; // pixels, peak to peak
+bool g_opti_menu = false; // a D3D11 window OptiScaler can draw its menu into
+bool g_opti_found = false; // OptiScaler.ini is in the game folder
 bool g_seq_on_f11 = false; // development: F11 records a shimmer sequence instead of a capture
 int g_hands_distance = 0; // world units; motion is zero closer than this (first-person hands), 0 = off
 
@@ -67,11 +70,13 @@ void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_i
 #ifndef WNO_RELEASE
 	write_int(L"HandsDistance", g_hands_distance); write_int(L"F11Sequence", g_seq_on_f11);
 #endif
+	if (g_opti_found) write_int(L"OptiMenu", g_opti_menu);
 }
 
 #include "cvar.h"
 #include "interop.h"
 #include "dlss.h"
+#include "optimenu.h"
 dlss::Engine g_engine;
 uint64_t g_dlaa_done = 0, g_grade_frame = 0; // frame in which the grade pass was reached: nothing after it is jittered
 
@@ -146,21 +151,37 @@ PipeClass classify(uint64_t pipe)
 	return c;
 }
 float g_vp_cur[16] = {}, g_vp_prev[16] = {}, g_inv_cur[16] = {};
-// Reprojection from this frame's (uv, depth, 1) straight to last frame's clip space, multiplied in
-// double precision. The world positions are thousands of units from the origin: going through them
-// in the shader's float precision made the motion vectors jump by tenths of a pixel every frame,
-// which DLSS showed as shimmer and ghosting. The shader then multiplies by an identity "previous".
+// The shader gets one combined matrix and an identity "previous": world positions are thousands of
+// units from the origin, and going through them in float made motion jump by tenths of a pixel.
 float g_reproj[16] = {};
 constexpr float kIdentity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+// Screen uv and window depth of this frame to last frame's clip space. The game's own inverse matrix
+// is not the exact inverse of its world-to-clip matrix: both are rounded to float with translations
+// of thousands of units, and their round trip was off by up to 0.13 px sideways (at 1280 px, 16000
+// units from the origin), a different amount each frame, which blurred everything. So invert the
+// world-to-clip matrix here, in double.
 const float *reprojection()
 {
+	double a[4][8] = {};
+	for (int r = 0; r < 4; ++r) { for (int c = 0; c < 4; ++c) a[r][c] = g_vp_cur[r * 4 + c]; a[r][4 + r] = 1.0; }
+	for (int c = 0; c < 4; ++c)
+	{
+		int pivot = c;
+		for (int r = c + 1; r < 4; ++r) if (std::abs(a[r][c]) > std::abs(a[pivot][c])) pivot = r;
+		if (std::abs(a[pivot][c]) < 1e-12) return g_reproj; // not invertible: keep the last one
+		if (pivot != c) for (int k = 0; k < 8; ++k) std::swap(a[c][k], a[pivot][k]);
+		const double scale = 1.0 / a[c][c];
+		for (int k = 0; k < 8; ++k) a[c][k] *= scale;
+		for (int r = 0; r < 4; ++r) if (r != c) { const double f = a[r][c]; if (f != 0.0) for (int k = 0; k < 8; ++k) a[r][k] -= f * a[c][k]; }
+	}
 	for (int r = 0; r < 4; ++r)
-		for (int c = 0; c < 4; ++c)
-		{
-			double sum = 0;
-			for (int k = 0; k < 4; ++k) sum += double(g_vp_prev[r * 4 + k]) * double(g_inv_cur[k * 4 + c]);
-			g_reproj[r * 4 + c] = float(sum);
-		}
+	{
+		double m[4] = {};
+		for (int c = 0; c < 4; ++c) for (int k = 0; k < 4; ++k) m[c] += double(g_vp_prev[r * 4 + k]) * a[k][4 + c];
+		// (uv, depth, 1) to normalized device coordinates is 2x - 1 on the first three.
+		for (int c = 0; c < 3; ++c) g_reproj[r * 4 + c] = float(2.0 * m[c]);
+		g_reproj[r * 4 + 3] = float(m[3] - m[0] - m[1] - m[2]);
+	}
 	return g_reproj;
 }
 bool g_vp_valid = false, g_vp_prev_valid = false;
@@ -172,7 +193,7 @@ uint32_t g_render_w = 0, g_render_h = 0;
 // Set while the add-on draws through GL itself (DLSS inputs, replays): ReShade reports those draws too.
 bool g_in_replay = false;
 bool g_rs_written_flag = false; // the engine scale is ours and below 1
-float g_inv_scale[2] = { 1.0f, 1.0f }; // screen uv to the uv the SSR inverse matrix takes
+constexpr float kUnitScale[2] = { 1.0f, 1.0f }; // reprojection() takes plain screen uv
 unsigned g_jitter_frame = 0;
 
 float halton(unsigned index, unsigned base)
@@ -387,7 +408,7 @@ bool guarded_init()
 }
 bool guarded_run(GLuint color, GLuint depth, const float jitter[2])
 {
-	__try { return g_engine.run(color, depth, t_rt_w, t_rt_h, t_rt_w, t_rt_h, g_inv_scale, reprojection(), kIdentity, jitter, g_frame, false, g_sharpness, color); }
+	__try { return g_engine.run(color, depth, t_rt_w, t_rt_h, t_rt_w, t_rt_h, kUnitScale, reprojection(), kIdentity, jitter, g_frame, false, g_sharpness, color); }
 	__except (log_fault(GetExceptionInformation())) { g_dlaa = false; g_engine.failed = true; return false; }
 }
 
@@ -425,6 +446,48 @@ int g_sr_debug = 0; // 1: show the DLSS output without the grade
 
 GLuint g_tri_vbo = 0, g_tri_vao[16] = {};
 
+#ifndef WNO_RELEASE
+bool g_dump_grade = true; // once per core load, and again for each recorded sequence
+// Every 2D sampler and _fa_ constant of a program, to the log, and its source to the capture folder.
+void dump_pass(uint64_t pipe)
+{
+	std::string source; uint32_t hash = 0;
+	{
+		const std::lock_guard lock(g_host->metadata->mutex);
+		auto it = g_host->metadata->programs.find(pipe);
+		if (it == g_host->metadata->programs.end()) return;
+		source.assign(reinterpret_cast<const char *>(it->second.source[5].data()), it->second.source[5].size()); hash = it->second.hash[5];
+	}
+	CreateDirectoryW(capture_dir().c_str(), nullptr);
+	wchar_t file[MAX_PATH]; swprintf(file, MAX_PATH, L"%s\\5_%08x.glsl", capture_dir().c_str(), hash);
+	if (FILE *f = _wfopen(file, L"wb")) { fwrite(source.data(), 1, source.size(), f); fclose(f); }
+	GLint box[4] = {}; glGetIntegerv(0x0C10 /* GL_SCISSOR_BOX */, box);
+	log("pass %08x: render %ux%u of %ux%u, scissor %s %d,%d %dx%d", hash, g_render_w, g_render_h, g_scene_w, g_scene_h, glIsEnabled(interop::GL_SCISSOR_TEST_) ? "on" : "off", box[0], box[1], box[2], box[3]);
+	for (size_t at = 0; (at = source.find("samp_", at)) != std::string::npos;)
+	{
+		size_t end = at; while (end < source.size() && (isalnum((unsigned char)source[end]) || source[end] == '_')) ++end;
+		const std::string name = source.substr(at, end - at);
+		const bool first = source.find(name) == at; at = end;
+		if (!first) continue;
+		const GLuint tex = bound_texture(pipe, name.c_str());
+		if (!tex) { log("  %s: none", name.c_str()); continue; }
+		GLint w = 0, h = 0, format = 0;
+		interop::glGetTextureLevelParameteriv(tex, 0, GL_TEXTURE_WIDTH, &w); interop::glGetTextureLevelParameteriv(tex, 0, GL_TEXTURE_HEIGHT, &h);
+		interop::glGetTextureLevelParameteriv(tex, 0, 0x1003, &format);
+		log("  %s: tex %u %dx%d format 0x%x", name.c_str(), tex, w, h, format);
+	}
+	const GLuint program = GLuint(pipe & 0xffffffff);
+	for (int i = 0; i < 24; ++i)
+	{
+		char name[16]; snprintf(name, sizeof name, "_fa_[%d]", i);
+		const GLint location = interop::glGetUniformLocation(program, name);
+		if (location < 0) continue;
+		GLfloat v[4] = {}; interop::glGetUniformfv(program, location, v);
+		log("  %s = %g %g %g %g", name, v[0], v[1], v[2], v[3]);
+	}
+}
+#endif
+
 bool sr_active() { return g_dlaa && g_quality != 0 && g_rs_written_flag; }
 bool own_texture(OwnTex &t, GLint w, GLint h, GLint format, bool mips)
 {
@@ -455,7 +518,12 @@ GLuint stretched(GLuint source)
 	const GLenum attachment = depth ? (format == 0x88F0 || format == 0x8CAD ? 0x821A /* DEPTH_STENCIL */ : 0x8D00 /* DEPTH */) : interop::GL_COLOR_ATTACHMENT0_;
 	interop::glNamedFramebufferTexture(g_fbo_a, attachment, source, 0);
 	interop::glNamedFramebufferTexture(g_fbo_b, attachment, t.tex, 0);
+	// Blits obey the scissor test, and the game reaches the grade with the scissor on the render area:
+	// the depth outside it stayed 0 (touching the camera) and depth of field blurred all of it.
+	const GLboolean scissor = glIsEnabled(interop::GL_SCISSOR_TEST_);
+	glDisable(interop::GL_SCISSOR_TEST_);
 	interop::glBlitNamedFramebuffer(g_fbo_a, g_fbo_b, 0, 0, sw, sh, 0, 0, w, h, depth ? GL_DEPTH_BUFFER_BIT : GL_COLOR_BUFFER_BIT, depth ? GL_NEAREST : GL_LINEAR);
+	if (scissor) glEnable(interop::GL_SCISSOR_TEST_);
 	interop::glNamedFramebufferTexture(g_fbo_a, attachment, 0, 0);
 	interop::glNamedFramebufferTexture(g_fbo_b, attachment, 0, 0);
 	return t.tex;
@@ -553,7 +621,7 @@ template <typename F> void replay_full(command_list *cmd, uint32_t count, uint32
 
 bool sr_run_guarded(GLuint color, GLuint depth, UINT ow, UINT oh, const float jitter[2])
 {
-	__try { return g_engine.run(color, depth, g_render_w, g_render_h, ow, oh, g_inv_scale, reprojection(), kIdentity, jitter, g_frame, false, g_sharpness, g_full_color.tex); }
+	__try { return g_engine.run(color, depth, g_render_w, g_render_h, ow, oh, kUnitScale, reprojection(), kIdentity, jitter, g_frame, false, g_sharpness, g_full_color.tex); }
 	__except (log_fault(GetExceptionInformation())) { g_dlaa = false; g_engine.failed = true; return false; }
 }
 
@@ -574,6 +642,9 @@ bool sr_draw(command_list *cmd, uint32_t count, uint32_t first, int32_t vertex_o
 		if (!g_fbo_a) { interop::glCreateFramebuffers(1, &g_fbo_a); interop::glCreateFramebuffers(1, &g_fbo_b); }
 		const GLuint color = bound_texture(t_pipe, "samp_viewcolormap"), depth = bound_texture(t_pipe, "samp_viewdepthmap");
 		if (!color || !depth) return false;
+#ifndef WNO_RELEASE
+		if (g_dump_grade) { g_dump_grade = false; dump_pass(t_pipe); }
+#endif
 		if (!own_texture(g_full_color, GLint(W), GLint(H), 0x8058 /* GL_RGBA8 */, true) || !own_texture(g_full_graded, GLint(W), GLint(H), 0x8058, false)) return false;
 		const float jitter[2] = { g_jx, g_jy };
 		g_in_replay = true;
@@ -717,7 +788,11 @@ void note_scene_draw()
 // full-size scene target with depth. glViewportIndexedf takes a fractional origin.
 void apply_jitter(command_list *cmd)
 {
-	const bool jit = g_dlaa;
+	// Only while DLSS is actually resolving the frames: it reached the grade pass in the previous frame
+	// and has not failed. Menus and loading screens have no grade pass (or no camera), and jitter there
+	// with nothing to resolve it flickers. A DLSS start failure (no NVIDIA runtime) must not leave
+	// jitter on either.
+	const bool jit = g_dlaa && !g_engine.failed && g_dlaa_done + 1 >= g_frame;
 	if (!jit && !t_jittered) return;
 	// No depth requirement: the skin SSS mask is drawn into a full-size target without depth, and an
 	// unjittered mask under jittered skin made hands flicker. Shadow maps have no colour target.
@@ -805,7 +880,8 @@ void apply_scale()
 			g_rs_x.valid(), g_rs_x.valid() ? g_rs_x.read() : 0.0f, g_rs_y.valid(), g_rs_y.valid() ? g_rs_y.read() : 0.0f);
 	}
 	if (!g_rs_enable.valid() || !g_rs_x.valid() || !g_rs_y.valid() || !g_rs_x.is_float || !g_rs_y.is_float) return;
-	const float scale = render_scale();
+	// A DLSS start failure leaves nothing to upscale: keep the native resolution.
+	const float scale = g_engine.failed ? 1.0f : render_scale();
 	if (scale < 0.999f)
 	{
 		g_rs_written_flag = true;
@@ -879,8 +955,13 @@ void seq_scene_matrices()
 }
 void seq_start()
 {
+	// The recorder calls GL functions that are otherwise loaded when DLSS starts: F11 before that
+	// (a menu, or DLSS not finding its passes) called a null pointer and crashed the game.
+	if (!g_gl_loaded) g_gl_loaded = interop::load_functions(log);
+	if (!g_gl_loaded) { log("sequence not started: no GL functions"); return; }
 	g_seq_dir = L"seq_" + std::to_wstring(g_frame) + (g_dlaa ? (g_quality ? L"_sr" : L"_dlaa") : L"_off");
 	for (const wchar_t *name : { L"final.raw", L"in.raw", L"depth.raw", L"mv.raw", L"out.raw", L"seq.txt" }) if (FILE *f = seq_file(name, L"wb")) fclose(f);
+	g_dump_grade = true;
 	g_seq_left = kSeqFrames; g_seq_index = 0; QueryPerformanceCounter(&g_seq_last);
 	log("sequence started: %d frames, crop %dx%d", kSeqFrames, kSeqW, kSeqH);
 }
@@ -960,6 +1041,38 @@ void read_commands()
 void seq_scene_matrices() {}
 #endif
 
+// Why DLSS is not running, for the log and the overlay. MSAA switches the game to other versions of
+// the passes this add-on looks for; the game has no menu entry for it, but tweak tools force it on.
+int g_msaa = 0;
+void watch_state()
+{
+	static cvar::Variable msaa = cvar::find_loose("r_multiSamples");
+	g_msaa = msaa.valid() ? int(msaa.read()) : 0;
+	// Forced off while DLSS is on, and left off: tweak tools set it again on every level load.
+	if (g_dlaa && g_msaa > 0) { log("r_multiSamples was %d, set to 0", g_msaa); msaa.write(0.0f); }
+	static int logged = -1;
+	const bool grade = g_grade_frame + 2 >= g_frame && g_grade_frame, ran = g_dlaa_done + 2 >= g_frame && g_dlaa_done;
+	const int state = (grade ? 1 : 0) | (g_vp_valid ? 2 : 0) | (ran ? 4 : 0) | (g_dlaa ? 8 : 0) | (g_msaa << 4);
+	if (state != logged) log("state: on=%d grade pass=%d camera=%d reached=%d r_multiSamples=%d", g_dlaa ? 1 : 0, grade ? 1 : 0, g_vp_valid ? 1 : 0, ran ? 1 : 0, g_msaa);
+	logged = state;
+}
+
+void opti_menu_frame()
+{
+	if (!g_opti_menu || !g_opti_found) { if (optimenu::window) optimenu::close(); return; }
+	// Not before DLSS has run: at game start OptiScaler has not hooked DXGI yet and misses the
+	// swapchain, and its menu has nothing to control until a DLSS feature exists.
+	if (!g_engine.ready || (!optimenu::window && g_engine.evaluations < 30)) return;
+	if (g_dlaa && optimenu::window && !IsIconic(optimenu::window) && g_engine.last_eval + 3 < g_frame) g_engine.evaluate_idle();
+	const bool alive = optimenu::window ? optimenu::frame(g_engine.ctx.Get()) : optimenu::open(g_engine.device.Get(), log);
+	if (!alive) { g_opti_menu = false; save(); } // it could not be created
+}
+void guarded_opti_menu()
+{
+	__try { opti_menu_frame(); }
+	__except (log_fault(GetExceptionInformation())) { g_opti_menu = false; }
+}
+
 void present(effect_runtime *runtime)
 {
 	if (g_gl_loaded) vt_restore();
@@ -968,6 +1081,7 @@ void present(effect_runtime *runtime)
 #endif
 	apply_dof();
 	apply_scale();
+	watch_state();
 	g_engine.model = g_model;
 	++g_frame;
 #ifndef WNO_RELEASE
@@ -984,26 +1098,6 @@ void present(effect_runtime *runtime)
 #endif
 	if (g_vp_valid)
 	{
-		// Which uv does the inverse matrix take: screen uv, or texture uv of a scaled render area?
-		// Send a point through it and back through the same frame's world-to-clip, in double
-		// precision, and snap to the two possible answers. Using the raw float estimate moved
-		// every pixel's motion by up to 0.4 px sideways, differently each frame: DLSS shimmer.
-		const double q[4] = { 0.25, 0.25, 0.5, 1.0 };
-		double wpos[4], clip[4];
-		for (int r = 0; r < 4; ++r) wpos[r] = q[0] * g_inv_cur[r * 4] + q[1] * g_inv_cur[r * 4 + 1] + q[2] * g_inv_cur[r * 4 + 2] + q[3] * g_inv_cur[r * 4 + 3];
-		if (std::abs(wpos[3]) > 1e-12) { for (int r = 0; r < 3; ++r) wpos[r] /= wpos[3]; wpos[3] = 1.0; }
-		for (int r = 0; r < 4; ++r) clip[r] = wpos[0] * g_vp_cur[r * 4] + wpos[1] * g_vp_cur[r * 4 + 1] + wpos[2] * g_vp_cur[r * 4 + 2] + wpos[3] * g_vp_cur[r * 4 + 3];
-		if (clip[3] > 1e-9)
-		{
-			const double sx = clip[0] / clip[3] * 0.5 + 0.5, sy = clip[1] / clip[3] * 0.5 + 0.5;
-			const double kx = sx > 1e-4 ? q[0] / sx : 1.0, ky = sy > 1e-4 ? q[1] / sy : 1.0;
-			const float fx = g_scene_w && g_render_w ? float(g_render_w) / float(g_scene_w) : 1.0f;
-			const float fy = g_scene_h && g_render_h ? float(g_render_h) / float(g_scene_h) : 1.0f;
-			const float nx = std::abs(kx - fx) < std::abs(kx - 1.0) ? fx : 1.0f;
-			const float ny = std::abs(ky - fy) < std::abs(ky - 1.0) ? fy : 1.0f;
-			if (nx != g_inv_scale[0] || ny != g_inv_scale[1]) log("inverse matrix uv scale %.3f %.3f (measured %.4f %.4f)", nx, ny, kx, ky);
-			g_inv_scale[0] = nx; g_inv_scale[1] = ny;
-		}
 		memcpy(g_vp_prev, g_vp_cur, sizeof g_vp_prev); g_vp_prev_valid = true;
 	}
 	{
@@ -1055,12 +1149,19 @@ void present(effect_runtime *runtime)
 	}
 	// Keys are tracked even when disabled so enabling does not fire a held key.
 	const bool down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
-	if ((g_hotkeys && down && !g_key_down) || g_capture_request) { if (g_seq_on_f11 && !g_capture_request) seq_start(); else begin_capture(); g_capture_request = false; }
+	if ((g_hotkeys && down && !g_key_down) || g_capture_request) 
+	{
+		// With DLSS on but not running there is nothing to record: capture the frame's passes instead.
+		const bool stuck = g_dlaa && g_dlaa_done + 3 < g_frame;
+		if (g_seq_on_f11 && !g_capture_request && !stuck) seq_start(); else begin_capture();
+		g_capture_request = false;
+	}
 	g_key_down = down;
 #endif
 	const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
 	if (g_hotkeys && f8 && !g_f8_down) { g_dlaa = !g_dlaa; save(); }
 	g_f8_down = f8;
+	guarded_opti_menu();
 #ifndef WNO_RELEASE
 	if (g_interop_request) { g_interop_request = false; interop::self_test(log); }
 	log_hdr(static_cast<HWND>(runtime->get_hwnd()));
@@ -1085,6 +1186,7 @@ void overlay(effect_runtime *)
 		changed |= ImGui::SliderFloat("Sharpening", &g_sharpness, 0.0f, 1.0f, "%.2f");
 	}
 	changed |= ImGui::Checkbox("Disable depth of field", &g_no_dof);
+	if (g_dlaa && g_msaa > 0) ImGui::TextWrapped("MSAA is on (r_multiSamples %d), so DLSS cannot run. The add-on is turning it off; load a level or restart the game if this stays.", g_msaa);
 	if (g_dlaa) ImGui::Text("DLSS: %s, evaluations %llu", g_engine.ready ? "ready" : g_engine.failed ? "FAILED (see wnodlaa.log)" : "starting", (unsigned long long)g_engine.evaluations);
 	ImGui::Separator();
 	changed |= ImGui::SliderFloat("Jitter strength (1.0 = DLSS standard)", &g_jitter_strength, 0.0f, 2.0f, "%.1f");
@@ -1125,6 +1227,11 @@ void overlay(effect_runtime *)
 	if (ImGui::Button("GL/D3D11 interop test")) g_interop_request = true;
 #endif
 	ImGui::Separator();
+	if (g_opti_found)
+	{
+		changed |= ImGui::Checkbox("OptiScaler menu window", &g_opti_menu);
+		ImGui::TextWrapped("Opens minimized once DLSS runs. Restore it from the taskbar, click it and press Insert.");
+	}
 	changed |= ImGui::Checkbox("Enable hotkeys", &g_hotkeys);
 	ImGui::TextUnformatted("Version " WNO_VERSION);
 	if (changed) save();
@@ -1146,6 +1253,9 @@ bool start(const wno::Host *host)
 #endif
 	g_dlaa = read_int(L"Dlaa", 1) != 0; // on for new installs; a saved choice wins
 	g_no_dof = read_int(L"NoDof", 0) != 0;
+	g_opti_found = GetFileAttributesW((std::wstring(host->dir) + L"\\OptiScaler.ini").c_str()) != INVALID_FILE_ATTRIBUTES;
+	g_opti_menu = g_opti_found && read_int(L"OptiMenu", 1) != 0; // its menu has no other way to show in an OpenGL game
+	if (g_opti_found) log("OptiScaler found, menu window %s", g_opti_menu ? "on" : "off");
 	g_sharpness = read_int(L"SharpHundredths", 30) / 100.0f;
 	g_quality = std::clamp(read_int(L"Quality", 0), 0, kQualityCount - 1);
 	g_model = unsigned(read_int(L"Model", 0));
@@ -1157,7 +1267,9 @@ bool start(const wno::Host *host)
 #endif
 	return true;
 }
-void stop() { const bool was = g_dlaa; g_dlaa = false; apply_scale(); g_dlaa = was; g_engine.stop(); log("core stopped"); }
+void stop() { const bool was = g_dlaa; g_dlaa = false; apply_scale(); g_dlaa = was;
+	optimenu::close(); // before the device goes
+	g_engine.stop(); log("core stopped"); }
 
 const wno::Core g_api = {
 	wno::kVersion, sizeof(wno::Core), start, stop,

@@ -19,6 +19,7 @@ spending an evening on a symptom that has been seen.
 | Flicker over the whole image | Jitter sign inverted, or extra offsets beyond half a pixel | AC Syndicate |
 | Shimmer on every object, standing still | Motion vector texture includes the jitter, or is too coarse for the camera's slow sway | AC Syndicate |
 | Horizontal shimmer and slight ghosting, jitter sign right | A float-precision value scaled the motion pass's uv (1.0003 instead of 1): up to 0.4 px of wrong motion, different every frame. Found by recording 32 frames of inputs and comparing the vectors with the real image motion | Wolfenstein TNO |
+| Heavy blur outside one sharp rectangle, only with SR and depth of field on | A GL blit that stretches the scaled depth obeys the scissor test; the game has its scissor on the render area there, so depth outside it stayed 0 (nearest) | Turn the scissor test off around every blit of your own and restore it | Wolfenstein TNO |
 | Lit surfaces and headlights flicker | Shaders rebuild positions from depth that is shifted by the viewport offset | Watch Dogs |
 | Sun shadows flicker | The same, in the shadow lookup | AC Syndicate |
 | Fence gaps flicker | Depth correction extrapolated across a one-pixel gap to the far plane | Watch Dogs |

@@ -1,4 +1,4 @@
-Wolfenstein: The New Order (2014) - DLAA and DLSS Super Resolution 0.1.0 (pre-release)
+Wolfenstein: The New Order (2014) - DLAA and DLSS Super Resolution 0.1.1 (pre-release)
 Windows x64, OpenGL, Steam version. Not for The Old Blood or the later games.
 
 Requirements
@@ -19,7 +19,7 @@ Install
 5. In the game's Advanced video options keep Screen Space Reflections ON (any
    level). The add-on reads the camera from that pass; without it DLSS gets no
    camera motion.
-6. Disable other DLSS/FSR add-ons or upscaling injectors.
+6. Disable other DLSS/FSR add-ons. OptiScaler can stay: see below.
 7. Open ReShade with Home and select Wolfenstein TNO DLSS.
 
 Use
@@ -37,15 +37,29 @@ Fresh-install defaults: DLAA on in DLAA (100%) mode, model Default,
 Sharpening 0.30, Disable depth of field off, jitter strength 1.0, hotkeys on.
 Saved settings in wnodlaa.ini take precedence.
 
+Updating from 0.1.0: close the game and replace wnodlss.addon64.
+
+OptiScaler (optional)
+OptiScaler can run FSR in place of this add-on's DLSS. Tested with 0.9.5, with
+OptiScaler.dll renamed to winmm.dll, on an NVIDIA card only. AMD and Intel cards
+are untested and need OptiScaler's own GPU spoofing setup. Its menu cannot show in
+an OpenGL game, so the add-on opens a window for it, minimized, once DLSS runs in
+gameplay: restore it from the taskbar, click it and press Insert. The "OptiScaler
+menu window" checkbox turns the window off.
+
+id5 Tweaker (optional)
+Its default id5Tweaker.ini sets r_multisamples 2 (MSAA), and DLSS cannot run with
+MSAA. The add-on sets it to 0 while DLSS is on. If the panel still warns about
+MSAA, set r_multisamples 0 in id5Tweaker.ini and restart the game.
+
 Known limits and testing
-Camera motion only: characters and anything that moves on its own can leave
-slight trails. DLSS reads the 8-bit image. The game's frame rate cap (60) is
+Camera motion only: characters, moving objects and the inside of moving vehicles
+can look softer or leave slight trails. DLSS reads the 8-bit image. The game's frame rate cap (60) is
 the game's own; this add-on does not change it.
-Played by the developer's tester in development builds at 2560x1440: DLAA and
-the Super Resolution modes, hands and face shadows, the camera shimmer fix.
-The exact 0.1.0 single-file package is unplayed: this is a pre-release.
-Not tested: cutscenes, menus with Super Resolution, long sessions, other
-resolutions and GPUs, HDR, Screen Space Reflections off.
+The exact 0.1.1 file was played at 2560x1440 on an NVIDIA RTX card.
+Not tested: AMD and Intel cards, the MSAA switch against id5 Tweaker's default
+settings, long sessions, other resolutions, HDR, Screen Space Reflections off.
+Video cutscenes are not processed.
 
 Troubleshooting
 If the panel says "Camera not found", turn on Screen Space Reflections and load

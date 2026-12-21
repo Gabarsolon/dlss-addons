@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 — 2026-12-22
+
+- Fixed: heavy blur in Super Resolution while depth of field is active. The blit
+  that stretches the scene depth obeyed the game's scissor rectangle.
+- Fixed: flickering menus. Jitter runs only while DLSS processes frames.
+- Fixed: motion vectors off by up to 0.13 px far from a level's origin. The add-on
+  inverts the camera matrix itself, in double precision.
+- Fixed: a failed DLSS start left jitter and the lower render resolution on.
+- MSAA (`r_multiSamples`) is set to 0 while DLSS is on, with a warning in the panel.
+- OptiScaler menu window, only when OptiScaler is installed.
+
 ## 0.1.0 — 2026-12-21
 
 - First pre-release: DLAA and DLSS Super Resolution for the OpenGL game through

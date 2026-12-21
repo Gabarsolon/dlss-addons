@@ -122,3 +122,30 @@ text (no disassembly needed). Capture 2026-12-21, Windowed, 2560x1440 (borderles
 Removed from the add-on; use the Borderless Gaming tool. Measured: a focused popup
 window exactly covering the monitor turns Windows HDR off; a window 1 px short keeps it.
 The game is SDR either way.
+
+## Found after 0.1.0 (2026-12-22)
+
+- **Inverse matrix.** The SSR pass's inverse matrix is not the exact inverse of its world-to-clip
+  matrix. Both are floats with translations of thousands of units; in Chapter 12 (16000 units from
+  the origin) the round trip was off by up to 0.13 px sideways at 1280 px, in a cycle of 5 frames,
+  and the recorded motion carried exactly that error. `reprojection()` now inverts the world-to-clip
+  matrix itself in double and does not use the game's inverse, which also removes the uv scale test.
+  Checked offline on a recorded sequence; in-game result not yet confirmed on its own.
+- **Moving vehicles.** Motion is camera-only, so the cockpit at the start of Chapter 12 gets the
+  motion of a static world: about 0.25 px per frame wrong while the aircraft drifts slowly.
+- **Depth of field blurred the whole picture with SR** (0.1.0 has this bug), except the part inside
+  the render area. The full-size grade replay reads a stretched copy of the depth; the blit that
+  makes it obeyed the game's scissor (`0,0 852x479` at a third, logged), so the rest of the copy
+  stayed 0, the nearest depth, and got the largest blur. It shows only while the game has depth of
+  field active (`_fa_[11].x` not 0), such as aiming in the Chapter 12 cockpit. `stretched()` now
+  turns the scissor test off. User confirmed it fixed (2026-12-22).
+- **MSAA** (`r_multiSamples` above 0) makes the game use other passes: no grade pass and no camera are
+  found and DLSS never starts. id5 Tweaker's default ini forces 2, and the game saves it to
+  `wolfConfig.cfg`. The add-on writes 0 while DLSS is on (not yet tested against the tweaker).
+- **Jitter without DLSS.** Jitter used to run whenever the add-on was on, so menus flickered. It now
+  needs DLSS to have run in the previous frame. A failed DLSS start also restores the render scale.
+- **OptiScaler** 0.9.5 as `winmm.dll` intercepts the DLSS call on the private D3D11 device: FSR 3.1
+  ran in DLAA and Performance (on an NVIDIA card). Its menu needs a DXGI swapchain, which the
+  add-on provides as a separate window when `OptiScaler.ini` is in the game folder. Destroying that window makes OptiScaler think the
+  game is quitting, so it is hidden instead.
+- Many cutscenes are Bink videos (`base/bink`); DLSS does not run in those.

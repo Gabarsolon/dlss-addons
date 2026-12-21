@@ -333,6 +333,21 @@ struct Engine {
 		return true;
 	}
 
+	// For OptiScaler's menu: evaluate the last frame's inputs again and drop the result. The game pauses when it
+	// loses focus and stops reaching run(), and OptiScaler's menu then reports DLSS as unused.
+	// last_eval stays as it was, so the next real frame resets the history.
+	void evaluate_idle() {
+		if (!ready || failed || !feature || last_eval == ~0ull) return;
+		NVSDK_NGX_D3D11_DLSS_Eval_Params params{};
+		params.Feature.pInColor = color.d3d.Get(); params.Feature.pInOutput = output.d3d.Get();
+		params.pInDepth = depth.d3d.Get(); params.pInMotionVectors = motion.d3d.Get();
+		params.InRenderSubrectDimensions.Width = width; params.InRenderSubrectDimensions.Height = height;
+		params.InMVScaleX = params.InMVScaleY = 1;
+		params.InReset = 1;
+		const auto result = NGX_D3D11_EVALUATE_DLSS_EXT(ctx.Get(), feature, parameters, &params);
+		if (NVSDK_NGX_FAILED(result)) { failed = true; log("DLSS idle evaluate failed=0x%08x", result); }
+	}
+
 	void stop() {
 		release_feature();
 		if (parameters) NVSDK_NGX_D3D11_DestroyParameters(parameters);
