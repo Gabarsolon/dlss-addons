@@ -139,6 +139,8 @@ struct Engine {
 	// Development: called with the shared textures locked; stage 0 after the inputs are written,
 	// stage 1 after the result went to dest.
 	void (*recorder)(Engine &, int stage, UINT w, UINT h, UINT ow, UINT oh, bool reset, const float jitter[2], GLuint result) = nullptr;
+	// Adds the motion of moving objects over the camera motion; runs inside the saved GL state.
+	void (*draw_objects)(GLuint depth, GLuint motion, UINT w, UINT h, const float jitter[2]) = nullptr;
 	void (*log)(const char *, ...) = nullptr;
 
 	GLuint compile(GLenum type, const char *source) {
@@ -292,6 +294,7 @@ struct Engine {
 				// Forward z with near plane 6 and no far plane: window depth = 1 - 6 / view distance.
 				interop::glUniform1f(u_near_depth, hands_distance > 6.0f ? 1.0f - 6.0f / hands_distance : 0.0f);
 				glDrawArrays(interop::GL_TRIANGLES_, 0, 3);
+				if (draw_objects) draw_objects(depth.gl, motion.gl, w, h, jitter);
 			}
 		}
 		const bool do_reset = reset || last_eval == ~0ull || last_eval + 1 != frame;

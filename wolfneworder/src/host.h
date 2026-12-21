@@ -24,7 +24,7 @@ struct Host {
 };
 template <reshade::addon_event Event>
 using Callback = typename reshade::addon_event_traits<Event>::decl;
-constexpr uint32_t kVersion = 2;
+constexpr uint32_t kVersion = 4;
 // Event callbacks may be null. start, stop, present and overlay are required.
 struct Core {
     uint32_t version, size;
@@ -39,6 +39,13 @@ struct Core {
     Callback<reshade::addon_event::push_constants> push_constants;
     Callback<reshade::addon_event::reshade_present> present;
     void (*overlay)(reshade::api::effect_runtime *);
+    // For object motion vectors.
+    Callback<reshade::addon_event::bind_index_buffer> bind_index_buffer;
+    Callback<reshade::addon_event::bind_vertex_buffers> bind_vertex_buffers;
+    Callback<reshade::addon_event::push_descriptors> push_descriptors;
+    Callback<reshade::addon_event::bind_pipeline_states> bind_pipeline_states;
+    Callback<reshade::addon_event::draw_or_dispatch_indirect> draw_or_dispatch_indirect;
+    Callback<reshade::addon_event::clear_depth_stencil_view> clear_depth_stencil_view;
 };
 using GetCore = const Core *(*)(uint32_t, uint32_t);
 }

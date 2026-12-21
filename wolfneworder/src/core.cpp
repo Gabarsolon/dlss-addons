@@ -40,7 +40,7 @@ std::vector<uint32_t> g_seen_list;
 int g_step = 0; bool g_step_follow = true; bool g_auto_step = false; unsigned g_auto_frame = 0;
 
 char g_hide_text[16] = "c4fa6c6a";
-float g_sharpness = 0.3f;
+float g_sharpness = 0.5f;
 // Super Resolution: the engine's own resolution scale (rs_* variables, as in The Evil Within).
 struct QualityMode { const char *name; float scale; };
 constexpr QualityMode kQualityModes[] = { { "DLAA (100%)", 1.0f }, { "Quality (67%)", 0.667f }, { "Balanced (58%)", 0.58f },
@@ -54,7 +54,7 @@ unsigned g_model = 0;
 float g_jitter_strength = 1.0f; // pixels, peak to peak
 bool g_opti_menu = false; // a D3D11 window OptiScaler can draw its menu into
 bool g_opti_found = false; // OptiScaler.ini is in the game folder
-bool g_seq_on_f11 = false; // development: F11 records a shimmer sequence instead of a capture
+constexpr bool g_seq_on_f11 = true; // development: F11 records a sequence; the overlay button captures one frame
 int g_hands_distance = 0; // world units; motion is zero closer than this (first-person hands), 0 = off
 
 void log(const char *fmt, ...)
@@ -66,9 +66,10 @@ void log(const char *fmt, ...)
 }
 int read_int(const wchar_t *key, int fallback) { return GetPrivateProfileIntW(L"DLSS", key, fallback, g_ini.c_str()); }
 void write_int(const wchar_t *key, int value) { WritePrivateProfileStringW(L"DLSS", key, std::to_wstring(value).c_str(), g_ini.c_str()); }
-void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_int(L"SharpHundredths", int(g_sharpness * 100.0f + 0.5f)); write_int(L"Quality", g_quality); write_int(L"Model", int(g_model)); write_int(L"JitterTenths", int(g_jitter_strength * 10.0f + 0.5f)); write_int(L"Hotkeys", g_hotkeys);
+namespace objmotion { extern bool enabled; }
+void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_int(L"ObjectMotion", objmotion::enabled); write_int(L"SharpHundredths", int(g_sharpness * 100.0f + 0.5f)); write_int(L"Quality", g_quality); write_int(L"Model", int(g_model)); write_int(L"JitterTenths", int(g_jitter_strength * 10.0f + 0.5f)); write_int(L"Hotkeys", g_hotkeys);
 #ifndef WNO_RELEASE
-	write_int(L"HandsDistance", g_hands_distance); write_int(L"F11Sequence", g_seq_on_f11);
+	write_int(L"HandsDistance", g_hands_distance);
 #endif
 	if (g_opti_found) write_int(L"OptiMenu", g_opti_menu);
 }
@@ -76,7 +77,11 @@ void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_i
 #include "cvar.h"
 #include "interop.h"
 #include "dlss.h"
+#include "objmotion.h"
 #include "optimenu.h"
+#ifndef WNO_RELEASE
+#include "motionprobe.h"
+#endif
 dlss::Engine g_engine;
 uint64_t g_dlaa_done = 0, g_grade_frame = 0; // frame in which the grade pass was reached: nothing after it is jittered
 
@@ -697,6 +702,63 @@ bool sr_draw(command_list *cmd, uint32_t count, uint32_t first, int32_t vertex_o
 // the render area, so with the engine's resolution scale those leftovers showed as a small copy of
 // the hands in the lower-left. Clear the target first while the engine renders smaller.
 uint64_t g_ssr_clear_frame = 0;
+// The trace also reads its inputs as if the scene filled them: depth, normals and colour at the
+// texture coordinates of the full-size target, while the scene only fills the render area. The
+// composite then shrinks the result into the render area, so a small copy of whatever reflects
+// showed in the lower-left. So for these two draws: the trace gets full-layout copies of its inputs
+// and draws into the render area only, and the composite gets a full-layout copy of the result.
+// The trace must run at the render resolution: it takes the surface direction from the depth of
+// neighbouring pixels, and enlarged depth has equal neighbours, which rejected every reflection.
+struct Swap { GLint unit; GLuint ours, old; };
+std::vector<Swap> g_ssr_swaps;
+uint64_t g_ssr_traced = 0; bool g_ssr_viewport = false; GLfloat g_ssr_old_viewport[4] = {};
+void ssr_restore()
+{
+	if (g_ssr_viewport)
+	{
+		g_ssr_viewport = false;
+		GLfloat now[4] = {}; glGetFloatv(GL_VIEWPORT, now);
+		if (now[2] == float(g_render_w) && now[3] == float(g_render_h) && !g_ssr_swaps.empty() && t_vp.width == g_ssr_old_viewport[2]) // the game set none since
+			interop::glViewportIndexedf(0, g_ssr_old_viewport[0], g_ssr_old_viewport[1], g_ssr_old_viewport[2], g_ssr_old_viewport[3]);
+	}
+	if (g_ssr_swaps.empty()) return;
+	GLint active = 0; glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	for (const Swap &w : g_ssr_swaps)
+	{
+		interop::glActiveTexture(interop::GL_TEXTURE0_ + w.unit);
+		GLint bound = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+		if (GLuint(bound) == w.ours) glBindTexture(GL_TEXTURE_2D, w.old); // unless the game bound something since
+	}
+	interop::glActiveTexture(active);
+	g_ssr_swaps.clear();
+}
+void ssr_swap(std::initializer_list<const char *> names)
+{
+	if (!g_fbo_a) { interop::glCreateFramebuffers(1, &g_fbo_a); interop::glCreateFramebuffers(1, &g_fbo_b); }
+	const GLuint program = GLuint(t_pipe & 0xffffffff);
+	GLint active = 0; glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	for (const char *name : names)
+	{
+		const GLuint old = bound_texture(t_pipe, name), ours = stretched(old);
+		GLint unit = -1; interop::glGetUniformiv(program, interop::glGetUniformLocation(program, name), &unit);
+		if (!old || !ours || unit < 0) continue;
+		interop::glActiveTexture(interop::GL_TEXTURE0_ + unit); glBindTexture(GL_TEXTURE_2D, ours);
+		g_ssr_swaps.push_back({ unit, ours, old });
+	}
+	interop::glActiveTexture(active);
+}
+bool ssr_scaled() { return sr_active() && g_gl_loaded && g_render_w && g_render_h && g_render_w < g_scene_w && g_render_h < g_scene_h; }
+void ssr_trace_inputs()
+{
+	if (!ssr_scaled()) return;
+	ssr_swap({ "samp_viewdepthmap", "samp_viewnormalmap", "samp_viewtarget" });
+	if (g_ssr_swaps.size() != 3) return;
+	glGetFloatv(GL_VIEWPORT, g_ssr_old_viewport);
+	const viewport game = t_vp;
+	t_in_viewport = true; interop::glViewportIndexedf(0, 0.0f, 0.0f, float(g_render_w), float(g_render_h)); t_in_viewport = false;
+	t_vp = game; g_ssr_viewport = true; g_ssr_traced = g_frame;
+}
+void ssr_composite_input() { if (g_ssr_traced == g_frame && classify(t_pipe).fs == 0xbceef930 && ssr_scaled()) ssr_swap({ "samp_ssrmap" }); }
 void clear_ssr_target()
 {
 	if (!g_dlaa || g_quality == 0 || !g_rs_written_flag || g_ssr_clear_frame == g_frame || !classify(t_pipe).ssr || !t_rtv0) return;
@@ -709,6 +771,7 @@ void clear_ssr_target()
 	interop::glClearBufferfv(GL_COLOR, 0, zero);
 	if (scissor) glEnable(interop::GL_SCISSOR_TEST_);
 	glColorMask(mask[0], mask[1], mask[2], mask[3]);
+	ssr_trace_inputs();
 }
 
 // Texture detail while rendering smaller: virtual texture shaders compute their LOD from screen
@@ -815,14 +878,81 @@ void apply_jitter(command_list *cmd)
 	t_jittered = want; t_jitter_frame = g_jitter_frame;
 }
 void seq_scene_matrices();
-bool draw(command_list *cmd, uint32_t v, uint32_t i, uint32_t, uint32_t) { if (g_in_replay) return false; note_scene_draw(); if ((g_hide && classify(t_pipe).vs == g_hide_vs) || (g_hide_fs && classify(t_pipe).fs == g_hide_fs)) return true; clear_ssr_target(); seq_scene_matrices(); vt_patch(); apply_jitter(cmd); maybe_dlaa(); if (sr_draw(cmd, v, i, 0, false)) return true; record(cmd, "draw", v, i); return false; }
-bool draw_indexed(command_list *cmd, uint32_t n, uint32_t i, uint32_t, int32_t vo, uint32_t) { if (g_in_replay) return false; note_scene_draw(); if ((g_hide && classify(t_pipe).vs == g_hide_vs) || (g_hide_fs && classify(t_pipe).fs == g_hide_fs)) return true; clear_ssr_target(); seq_scene_matrices(); vt_patch(); apply_jitter(cmd); maybe_dlaa(); if (sr_draw(cmd, n, i, vo, true)) return true; record(cmd, "idx", n, i); return false; }
+uint32_t g_index_size = 2;
+GLenum g_draw_mode = 4; // GL_TRIANGLES or GL_TRIANGLE_STRIP; 0 = something else
+std::string vertex_source(uint64_t pipe)
+{
+	const std::lock_guard lock(g_host->metadata->mutex);
+	auto it = g_host->metadata->programs.find(pipe);
+	if (it == g_host->metadata->programs.end()) return {};
+	return it->second.source[1].c_str(); // up to the terminating zero, which the stored text includes
+}
+std::unordered_map<GLuint, uint64_t> g_object_pipes; // GL program to ReShade handle
+// The jitter rule already picks exactly the scene's mesh draws.
+void note_object(uint32_t count, uint32_t instances, uint32_t first, int32_t base)
+{
+	if (objmotion::explain && t_dsv && g_grade_frame != g_frame && t_ds_w == g_scene_w && t_ds_h == g_scene_h && (!t_jittered || instances > 1 || count < 3 || !g_draw_mode))
+		objmotion::skipped(!t_jittered ? "not jittered" : instances > 1 ? "instanced" : "not triangles", classify(t_pipe).vs, count, first, instances, log);
+	if (!objmotion::enabled || !t_jittered || !t_dsv || instances > 1 || count < 3 || !g_draw_mode || !g_gl_loaded || g_grade_frame == g_frame) return;
+	const uint64_t pipe = t_pipe; const GLuint program = GLuint(pipe & 0xffffffff);
+	g_object_pipes[program] = pipe;
+	objmotion::note(g_frame, program, classify(pipe).vs, [pipe] { return vertex_source(pipe); }, count, first, base, g_index_size, g_draw_mode, log);
+}
+void draw_objects(GLuint depth, GLuint motion, UINT w, UINT h, const float jitter[2])
+{
+	objmotion::replay(g_frame, depth, motion, w, h, jitter, g_vp_cur, g_vp_prev, [](GLuint program) { return vertex_source(g_object_pipes[program]); }, log);
+}
+void bind_index_buffer(command_list *, resource, uint64_t, uint32_t size) { if (size) g_index_size = size; }
+// ReShade reports a change of the draw mode before the draw. Our own draws are reported too.
+void bind_pipeline_states(command_list *, uint32_t count, const dynamic_state *states, const uint32_t *values)
+{
+	for (uint32_t i = 0; i < count; ++i)
+		if (states[i] == dynamic_state::primitive_topology)
+			g_draw_mode = values[i] == uint32_t(primitive_topology::triangle_list) ? 4 : values[i] == uint32_t(primitive_topology::triangle_strip) ? 5 : 0;
+}
+
+#ifndef WNO_RELEASE
+#define PROBE_DRAW probe_draw
+int g_probe_left = 0; unsigned g_probe_draw = 0;
+void probe_start()
+{
+	if (!g_gl_loaded) g_gl_loaded = interop::load_functions(log);
+	if (!g_gl_loaded || !probe::load()) { log("probe: GL functions missing"); return; }
+	CreateDirectoryW(capture_dir().c_str(), nullptr);
+	probe::file = _wfopen((capture_dir() + L"\\probe.txt").c_str(), L"w");
+	if (!probe::file) return;
+	probe::described.clear(); g_probe_left = 3; g_probe_draw = 0; log("probe started");
+}
+void probe_draw(bool indexed, uint32_t count, uint32_t first, int32_t base)
+{
+	if (g_probe_left <= 0 || g_grade_frame == g_frame) return;
+	const PipeClass c = classify(t_pipe);
+	const uint32_t w = t_rtv0 ? t_rt_w : t_ds_w, h = t_rtv0 ? t_rt_h : t_ds_h;
+	if (!c.scene_vs || !g_scene_w || w != g_scene_w || h != g_scene_h) return;
+	probe::draw(g_frame, g_probe_draw++, c.vs, c.fs, indexed, count, first, base, w, h, t_rtv0 != 0);
+	const std::lock_guard lock(g_cap_mutex); g_used.insert(t_pipe);
+}
+void probe_present()
+{
+	if (g_probe_left <= 0) return;
+	fprintf(probe::file, "FRAME %llu vp", (unsigned long long)g_frame);
+	for (float f : g_vp_cur) fprintf(probe::file, " %.9g", f);
+	fputc('\n', probe::file); g_probe_draw = 0;
+	if (--g_probe_left == 0) { fclose(probe::file); probe::file = nullptr; log("probe written"); }
+}
+#else
+#define PROBE_DRAW(...) ((void)0)
+#endif
+
+bool draw(command_list *cmd, uint32_t v, uint32_t i, uint32_t, uint32_t) { if (g_in_replay) return false; note_scene_draw(); if ((g_hide && classify(t_pipe).vs == g_hide_vs) || (g_hide_fs && classify(t_pipe).fs == g_hide_fs)) return true; ssr_restore(); clear_ssr_target(); ssr_composite_input(); seq_scene_matrices(); vt_patch(); apply_jitter(cmd); if (objmotion::explain && t_dsv && g_grade_frame != g_frame && t_ds_w == g_scene_w) objmotion::skipped("not indexed", classify(t_pipe).vs, v, 0, i, log); maybe_dlaa(); if (sr_draw(cmd, v, i, 0, false)) return true; PROBE_DRAW(false, v, i, 0); record(cmd, "draw", v, i); return false; }
+bool draw_indexed(command_list *cmd, uint32_t n, uint32_t i, uint32_t first, int32_t vo, uint32_t) { if (g_in_replay) return false; note_scene_draw(); if ((g_hide && classify(t_pipe).vs == g_hide_vs) || (g_hide_fs && classify(t_pipe).fs == g_hide_fs)) return true; ssr_restore(); clear_ssr_target(); ssr_composite_input(); seq_scene_matrices(); vt_patch(); apply_jitter(cmd); note_object(n, i, first, vo); maybe_dlaa(); if (sr_draw(cmd, n, i, vo, true)) return true; PROBE_DRAW(true, n, first, vo); record(cmd, "idx", n, i); return false; }
 bool dispatch(command_list *cmd, uint32_t x, uint32_t y, uint32_t) { record(cmd, "disp", x, y); return false; }
 
 // glUniform* arrives as push_constants: param is the uniform location, values are 32-bit words.
 void push_constants(command_list *, shader_stage, pipeline_layout, uint32_t param, uint32_t first, uint32_t count, const void *values)
 {
 	drop_patch(g_vt_patch, first, count); drop_patch(g_sss_patch, first, count);
+	if (!g_in_replay) objmotion::constants(GLuint(t_pipe & 0xffffffff), first, count, values);
 	if (first == 0 && count >= 48 && classify(t_pipe).ssr)
 	{
 		memcpy(g_vp_cur, static_cast<const float *>(values) + 32, sizeof g_vp_cur);
@@ -961,7 +1091,7 @@ void seq_start()
 	if (!g_gl_loaded) { log("sequence not started: no GL functions"); return; }
 	g_seq_dir = L"seq_" + std::to_wstring(g_frame) + (g_dlaa ? (g_quality ? L"_sr" : L"_dlaa") : L"_off");
 	for (const wchar_t *name : { L"final.raw", L"in.raw", L"depth.raw", L"mv.raw", L"out.raw", L"seq.txt" }) if (FILE *f = seq_file(name, L"wb")) fclose(f);
-	g_dump_grade = true;
+	g_dump_grade = true; objmotion::explain = true;
 	g_seq_left = kSeqFrames; g_seq_index = 0; QueryPerformanceCounter(&g_seq_last);
 	log("sequence started: %d frames, crop %dx%d", kSeqFrames, kSeqW, kSeqH);
 }
@@ -1075,7 +1205,7 @@ void guarded_opti_menu()
 
 void present(effect_runtime *runtime)
 {
-	if (g_gl_loaded) vt_restore();
+	if (g_gl_loaded) { vt_restore(); ssr_restore(); }
 #ifndef WNO_RELEASE
 	read_commands();
 #endif
@@ -1083,6 +1213,8 @@ void present(effect_runtime *runtime)
 	apply_scale();
 	watch_state();
 	g_engine.model = g_model;
+	g_engine.draw_objects = draw_objects;
+	objmotion::end_frame();
 	++g_frame;
 #ifndef WNO_RELEASE
 	g_engine.recorder = seq_recorder;
@@ -1110,7 +1242,9 @@ void present(effect_runtime *runtime)
 		g_jitter_frame = g_frame;
 	}
 #ifndef WNO_RELEASE
+	if (g_frame % 600 == 0) { const auto &o = objmotion::last_stats; log("objects: %u noted, %u moving, %u world, %u new, %u failed; %.0f + %.0f us", o.noted, o.drawn, o.still, o.fresh, o.failed, o.note_us, o.draw_us); }
 	if (g_seq_left > 0) seq_present(runtime);
+	probe_present();
 	if (g_capturing)
 	{
 		end_capture();
@@ -1153,7 +1287,7 @@ void present(effect_runtime *runtime)
 	{
 		// With DLSS on but not running there is nothing to record: capture the frame's passes instead.
 		const bool stuck = g_dlaa && g_dlaa_done + 3 < g_frame;
-		if (g_seq_on_f11 && !g_capture_request && !stuck) seq_start(); else begin_capture();
+		if (g_seq_on_f11 && !g_capture_request && !stuck) seq_start(); else { begin_capture(); objmotion::explain = true; if (!stuck) probe_start(); }
 		g_capture_request = false;
 	}
 	g_key_down = down;
@@ -1219,14 +1353,22 @@ void overlay(effect_runtime *)
 		ImGui::Checkbox("Auto (2 s)", &g_auto_step);
 	}
 	ImGui::Separator();
-	if (ImGui::Button("Capture frame (F11)")) g_capture_request = true;
+	{
+		const auto &o = objmotion::last_stats;
+		ImGui::Text("Objects: %u noted, %u moving, %u world, %u new, %u failed; %.0f + %.0f us", o.noted, o.drawn, o.still, o.fresh, o.failed, o.note_us, o.draw_us);
+	}
+	{
+		bool no_ssr = g_hide_fs == 0xbceef930;
+		if (ImGui::Checkbox("Test: hide screen space reflections", &no_ssr)) g_hide_fs = no_ssr ? 0xbceef930 : 0;
+	}
+	if (ImGui::Button("Capture frame")) g_capture_request = true;
 	ImGui::SameLine();
-	if (ImGui::Button("Record 32-frame sequence")) seq_start();
-	if (ImGui::Checkbox("F11 records a 32-frame sequence instead", &g_seq_on_f11)) save();
+	if (ImGui::Button("Record 32-frame sequence (F11)")) seq_start();
 	ImGui::SameLine();
 	if (ImGui::Button("GL/D3D11 interop test")) g_interop_request = true;
 #endif
 	ImGui::Separator();
+	changed |= ImGui::Checkbox("Object motion vectors", &objmotion::enabled);
 	if (g_opti_found)
 	{
 		changed |= ImGui::Checkbox("OptiScaler menu window", &g_opti_menu);
@@ -1248,15 +1390,15 @@ bool start(const wno::Host *host)
 	if (!g_logfile) g_logfile = _wfopen((std::wstring(host->dir) + L"\\wnodlaa.log").c_str(), L"a");
 	g_hotkeys = read_int(L"Hotkeys", 1) != 0;
 #ifndef WNO_RELEASE
-	g_seq_on_f11 = read_int(L"F11Sequence", 0) != 0;
 	g_hands_distance = (std::max)(0, (std::min)(120, read_int(L"HandsDistance", 0)));
 #endif
 	g_dlaa = read_int(L"Dlaa", 1) != 0; // on for new installs; a saved choice wins
 	g_no_dof = read_int(L"NoDof", 0) != 0;
+	objmotion::enabled = read_int(L"ObjectMotion", 1) != 0;
 	g_opti_found = GetFileAttributesW((std::wstring(host->dir) + L"\\OptiScaler.ini").c_str()) != INVALID_FILE_ATTRIBUTES;
 	g_opti_menu = g_opti_found && read_int(L"OptiMenu", 1) != 0; // its menu has no other way to show in an OpenGL game
 	if (g_opti_found) log("OptiScaler found, menu window %s", g_opti_menu ? "on" : "off");
-	g_sharpness = read_int(L"SharpHundredths", 30) / 100.0f;
+	g_sharpness = read_int(L"SharpHundredths", 50) / 100.0f;
 	g_quality = std::clamp(read_int(L"Quality", 0), 0, kQualityCount - 1);
 	g_model = unsigned(read_int(L"Model", 0));
 	g_jitter_strength = read_int(L"JitterTenths", 10) / 10.0f;
@@ -1269,11 +1411,13 @@ bool start(const wno::Host *host)
 }
 void stop() { const bool was = g_dlaa; g_dlaa = false; apply_scale(); g_dlaa = was;
 	optimenu::close(); // before the device goes
+	if (g_gl_loaded) objmotion::stop();
 	g_engine.stop(); log("core stopped"); }
 
 const wno::Core g_api = {
 	wno::kVersion, sizeof(wno::Core), start, stop,
 	bind_pipeline, bind_viewports, bind_targets, draw, draw_indexed, dispatch, push_constants, present, overlay,
+	bind_index_buffer, nullptr, nullptr, bind_pipeline_states,
 };
 }
 

@@ -70,7 +70,18 @@ using Microsoft::WRL::ComPtr;
 	X(void, glGetFloati_v, GLenum, GLuint, GLfloat *) \
 	X(void, glTextureView, GLuint, GLenum, GLuint, GLenum, GLuint, GLuint, GLuint, GLuint) \
 	X(void, glTextureParameteri, GLuint, GLenum, GLint) \
-	X(void, glTexStorage2D, GLenum, GLsizei, GLenum, GLsizei, GLsizei)
+	X(void, glTexStorage2D, GLenum, GLsizei, GLenum, GLsizei, GLsizei) \
+	X(void, glBindAttribLocation, GLuint, GLuint, const char *) \
+	X(GLuint, glGetUniformBlockIndex, GLuint, const char *) \
+	X(void, glUniformBlockBinding, GLuint, GLuint, GLuint) \
+	X(void, glBindBufferRange, GLenum, GLuint, GLuint, ptrdiff_t, ptrdiff_t) \
+	X(void, glBindBufferBase, GLenum, GLuint, GLuint) \
+	X(void, glCopyNamedBufferSubData, GLuint, GLuint, ptrdiff_t, ptrdiff_t, ptrdiff_t) \
+	X(void, glGetIntegeri_v, GLenum, GLuint, GLint *) \
+	X(void, glGetInteger64i_v, GLenum, GLuint, long long *) \
+	X(void, glDrawElementsBaseVertex, GLenum, GLsizei, GLenum, const void *, GLint) \
+	X(void, glDeleteProgram, GLuint) \
+	X(void, glDeleteBuffers, GLsizei, const GLuint *)
 
 #define X(ret, name, ...) inline ret (WINAPI *name)(__VA_ARGS__) = nullptr;
 WNO_GL_FUNCTIONS(X)

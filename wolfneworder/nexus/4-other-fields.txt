@@ -1,14 +1,14 @@
 Game: Wolfenstein: The New Order
 Page: https://www.nexusmods.com/wolfensteintheneworder/mods/30
-Version: 0.1.1
+Version: 0.1.2
 Category: Visuals and Graphics (set on the site)
-Main file: WNODLSS-0.1.1.zip
-File name: Wolfenstein TNO DLSS 0.1.1 - Pre-release
+Main file: WNODLSS-0.1.2.zip
+File name: Wolfenstein TNO DLSS 0.1.2 - Pre-release
 File category: main
 Primary mod manager download: true
 Update mod version: true
 File description:
-Fixes heavy blur with depth of field in Super Resolution, flickering menus and motion vectors. Turns MSAA off for DLSS. Window for the OptiScaler menu. To update, replace wnodlss.addon64.
+Motion vectors for characters, hands, weapon, doors and vehicles: no more trails. Correct reflections in Super Resolution. Sharpening starts at 0.50. To update, replace wnodlss.addon64.
 
 Upload the exact GitHub ZIP and compare SHA-256. No vendor binaries are bundled.
 Off-site requirements: https://reshade.me

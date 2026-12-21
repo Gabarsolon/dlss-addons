@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — 2026-12-22
+
+- Motion vectors for moving objects: characters, hands and weapon, doors, vehicles.
+  "Object motion vectors" checkbox, on by default.
+- Fixed: wrong reflections in Super Resolution, visible as a faint small copy of objects.
+- Sharpening defaults to 0.50 on new installs.
+
 ## 0.1.1 — 2026-12-22
 
 - Fixed: heavy blur in Super Resolution while depth of field is active. The blit

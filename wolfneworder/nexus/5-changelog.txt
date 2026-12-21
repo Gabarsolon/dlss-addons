@@ -1,3 +1,8 @@
+0.1.2 - Motion vectors for moving objects
+Characters, hands, weapon, doors and vehicles get their real motion: no more trails.
+Fixed wrong reflections in Super Resolution (a faint small copy of objects).
+Sharpening starts at 0.50 on new installs.
+
 0.1.1 - Fixes and OptiScaler support
 Fixed heavy blur in Super Resolution while depth of field is active.
 Fixed flickering menus.

@@ -19,6 +19,9 @@ std::wstring g_dir;
 std::shared_ptr<wno::Metadata> g_metadata = std::make_shared<wno::Metadata>();
 std::shared_mutex g_gate;
 std::mutex g_reload;
+// This thread holds g_gate for a swap. The cores' start and stop make GL calls, ReShade turns those
+// into events on the same thread, and waiting for the gate there would hang the game.
+thread_local bool t_swapping = false;
 const wno::Core *g_core = nullptr;
 FILETIME g_stamp{};
 unsigned g_attempt = 0, g_generation = 0, g_frame = 0;
@@ -68,6 +71,8 @@ void try_load() {
         FreeLibrary(module); DeleteFileW(copy.c_str()); log("Incompatible core"); return;
     }
     const std::unique_lock gate(g_gate);
+    t_swapping = true;
+    struct Done { ~Done() { t_swapping = false; } } done;
     const wno::Host host{g_module, reshade::internal::get_reshade_module_handle(), g_dir.c_str(),
         imgui_function_table_instance(), g_metadata.get()};
     if (!next->start(&host)) { FreeLibrary(module); log("Core start failed"); return; }
@@ -99,7 +104,7 @@ void init_pipeline(device *owner, pipeline_layout, uint32_t count, const pipelin
 void init_device(device *owner) { if (gl(owner)) try_load(); }
 
 #define ENTER(dev, result) \
-    if (!gl(dev)) return result; \
+    if (t_swapping || !gl(dev)) return result; \
     [[maybe_unused]] const CallbackGate gate
 
 void bind_pipeline(command_list *cmd, pipeline_stage stages, pipeline handle) {
@@ -122,6 +127,24 @@ bool dispatch(command_list *cmd, uint32_t x, uint32_t y, uint32_t z) {
 }
 void push_constants(command_list *cmd, shader_stage stages, pipeline_layout layout, uint32_t param, uint32_t first, uint32_t count, const void *values) {
     ENTER(cmd->get_device(), ); if (g_core && g_core->push_constants) g_core->push_constants(cmd, stages, layout, param, first, count, values);
+}
+void bind_index_buffer(command_list *c, resource b, uint64_t o, uint32_t s) {
+    ENTER(c->get_device(), ); if (g_core && g_core->bind_index_buffer) g_core->bind_index_buffer(c, b, o, s);
+}
+void bind_vertex_buffers(command_list *c, uint32_t f, uint32_t n, const resource *b, const uint64_t *o, const uint32_t *s) {
+    ENTER(c->get_device(), ); if (g_core && g_core->bind_vertex_buffers) g_core->bind_vertex_buffers(c, f, n, b, o, s);
+}
+void push_descriptors(command_list *c, shader_stage s, pipeline_layout l, uint32_t p, const descriptor_table_update &u) {
+    ENTER(c->get_device(), ); if (g_core && g_core->push_descriptors) g_core->push_descriptors(c, s, l, p, u);
+}
+void bind_pipeline_states(command_list *c, uint32_t n, const dynamic_state *s, const uint32_t *v) {
+    ENTER(c->get_device(), ); if (g_core && g_core->bind_pipeline_states) g_core->bind_pipeline_states(c, n, s, v);
+}
+bool draw_or_dispatch_indirect(command_list *c, indirect_command t, resource b, uint64_t o, uint32_t n, uint32_t s) {
+    ENTER(c->get_device(), false); return g_core && g_core->draw_or_dispatch_indirect && g_core->draw_or_dispatch_indirect(c, t, b, o, n, s);
+}
+bool clear_depth_stencil_view(command_list *c, resource_view v, const float *d, const uint8_t *s, uint32_t n, const rect *r) {
+    ENTER(c->get_device(), false); return g_core && g_core->clear_depth_stencil_view && g_core->clear_depth_stencil_view(c, v, d, s, n, r);
 }
 void present(effect_runtime *runtime) {
     if (!gl(runtime->get_device())) return;
@@ -163,6 +186,12 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         reshade::register_event<reshade::addon_event::draw_indexed>(draw_indexed);
         reshade::register_event<reshade::addon_event::dispatch>(dispatch);
         reshade::register_event<reshade::addon_event::push_constants>(push_constants);
+        reshade::register_event<reshade::addon_event::bind_index_buffer>(bind_index_buffer);
+        reshade::register_event<reshade::addon_event::bind_vertex_buffers>(bind_vertex_buffers);
+        reshade::register_event<reshade::addon_event::push_descriptors>(push_descriptors);
+        reshade::register_event<reshade::addon_event::bind_pipeline_states>(bind_pipeline_states);
+        reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(draw_or_dispatch_indirect);
+        reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(clear_depth_stencil_view);
         reshade::register_event<reshade::addon_event::reshade_present>(present);
         reshade::register_overlay("Wolfenstein TNO DLSS", overlay);
     } else if (reason == DLL_PROCESS_DETACH) reshade::unregister_addon(module);

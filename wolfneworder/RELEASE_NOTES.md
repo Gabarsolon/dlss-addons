@@ -1,40 +1,35 @@
-# Wolfenstein: The New Order DLSS 0.1.1 — pre-release
+# Wolfenstein: The New Order DLSS 0.1.2 — pre-release
 
-Fixes for 0.1.0, and OptiScaler support. To update, replace `wnodlss.addon64`;
-your settings are kept.
-
-## Fixed
-
-- **Heavy blur in Super Resolution while depth of field was active**, for example
-  when aiming down sights: only part of the screen stayed sharp.
-- **Flickering menus.** Jitter now runs only while DLSS is processing frames.
-- **Slightly wrong motion vectors far from a level's origin**, which softened the
-  picture. The camera matrix is now inverted in double precision.
-- **If DLSS cannot start**, jitter and the lower render resolution switch off, so
-  the game's normal picture comes back.
+Motion vectors for moving objects, and correct reflections in Super Resolution. To
+update, replace `wnodlss.addon64`; your settings are kept.
 
 ## New
 
-- **MSAA is turned off while DLSS is on**, because DLSS cannot run with it. The
-  game has no menu entry for MSAA, but id5 Tweaker's default `id5Tweaker.ini` sets
-  `r_multisamples 2`. The panel shows a warning if MSAA is on.
-- **OptiScaler menu window.** OptiScaler can replace the add-on's DLSS with FSR,
-  but its menu cannot show in an OpenGL game. When `OptiScaler.ini` is in the game
-  folder, the add-on opens a small window for it, minimized, once DLSS runs.
-  Restore it from the taskbar, click it and press Insert.
+- **Object motion vectors.** Until now DLSS only knew the camera's motion, so anything
+  that moved on its own left trails. Characters, the first-person hands and weapon,
+  doors and vehicles now get their real motion, including skinned animation. On by
+  default, with an **Object motion vectors** checkbox.
+
+## Fixed
+
+- **Reflections in Super Resolution** were computed for the wrong places and showed a
+  faint small copy of objects towards the lower-left of the screen.
+
+## Changed
+
+- Sharpening starts at 0.50 on new installs (it was 0.30). Saved settings win.
 
 ## Tested
 
-This exact file was played at 2560x1440 on an NVIDIA RTX card, including part of
-Chapter 12. OptiScaler 0.9.5 (as `winmm.dll`) with FSR 3.1 and id5 Tweaker (with
-MSAA off) ran in development builds of this version, on the same card.
+Played at 2560x1440 on an NVIDIA RTX card, mostly in Chapter 12 at Ultra performance.
+The last release build played differs from this file only in the sharpening default.
 
 ## Known limits
 
+- Smoke, fire, glass and other see-through effects still use camera motion and can leave
+  slight trails.
 - Not tested: AMD and Intel cards, the automatic MSAA switch against id5 Tweaker's
   default settings, other resolutions, long sessions.
-- Camera motion only: characters, moving objects and the inside of moving vehicles
-  can look softer or leave slight trails.
 - Reported and not reproduced: black speckles in bright areas of Chapter 12, and a
   crash with id5 Tweaker installed.
 - Video cutscenes are not processed. The game's 60 fps cap is untouched.

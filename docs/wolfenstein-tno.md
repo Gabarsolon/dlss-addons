@@ -149,3 +149,54 @@ The game is SDR either way.
   add-on provides as a separate window when `OptiScaler.ini` is in the game folder. Destroying that window makes OptiScaler think the
   game is quitting, so it is hidden instead.
 - Many cutscenes are Bink videos (`base/bink`); DLSS does not run in those.
+
+## Object motion vectors (2026-12-22, after 0.1.1)
+
+- The game sends everything needed to rebuild object motion. Vertex shaders take a per-draw position
+  matrix in `_va_[n..n+3]` (n is in the text, `gl_Position.x = dot4( ..., _va_[n ] )`); skinned ones
+  also read `matrices_ubo` (binding 0, 768 vec4: 3x4 matrices or dual quaternions) with
+  `hardwareSkinning` / `skinOffsets`. The hands and weapon have their own field of view and depth
+  range in that matrix. Each mesh has its own index buffer,
+  stable between frames. The vertex array is not: meshes with a morph stream (first-person arm and
+  hand) alternate between two, so matching on it left the arm without object motion
+  (ghosting; fix confirmed by the user, 2026-12-22).
+- `objmotion.h`: depth-writing scene draws are noted with their constants (mirrored from
+  `push_constants`, whose `first` is the uniform location times 4) and a GPU copy of their bones.
+  Before DLSS, moved meshes are drawn into the motion texture with a program generated from the
+  game's own vertex shader: `main()` runs on this frame's inputs and, with every constant renamed, on
+  last frame's. The fragment shader keeps only pixels whose depth matches the scene depth.
+  Copies of one mesh are paired by the nearest world origin.
+- Some meshes are triangle strips (index counts that do not divide by 3 give them away). Redrawn as
+  lists they fail the depth test, so they had no object motion: the grips and frame of the mounted
+  gun in Chapter 12. The draw mode comes from `bind_pipeline_states` (primitive topology). User
+  confirmed the fix (2026-12-22).
+- Matching meshes by shape alone (count, first, base) is wrong: 11 different distant objects share one
+  index count.
+- Generated names must not contain two underscores in a row (GL reserves them; `_va_` starts with
+  one), and the stored shader text ends in a zero byte that has to go.
+- A swap of the development core hung the game once: its cleanup makes GL calls, ReShade raised a
+  newly hooked event on the same thread, and that waited for the loader's gate. The loader now
+  ignores events raised during its own swap.
+- Chapter 12 cockpit: 58 moving meshes a frame, about 0.2 ms of CPU. With it on, the pilot's jacket
+  patch is readable at Ultra performance; with camera motion only it smears. User confirmed
+  (2026-12-22). Measured on a 32-frame recording: where objects
+  move, reprojecting the previous frame is off by 5.9 (of 255) with object vectors and 13.4 with
+  camera motion only. Not yet tried with several enemies of
+  one type, ragdolls or fast fights. Particles, glass and other draws that do not write depth keep
+  camera motion.
+
+## Reflections in Super Resolution (2026-12-22, bug in 0.1.0 and 0.1.1)
+
+The SSR trace `c038e9ce` runs over the full-size target and reads depth, normals and colour at full
+texture coordinates, but with the engine's scale the scene only fills the render area. The composite
+`bceef930` then shrinks the whole target into the render area. Reflections were computed for the
+wrong places, and a copy of reflecting objects at the render scale showed towards the lower-left (a
+faint TV screen at one third size). The add-on binds full-layout copies of the
+three inputs for the trace (`stretched`), draws it into the render area only, and gives the composite
+a full-layout copy of the result. The user confirmed at Ultra performance that the copy is gone and
+the reflections are there (2026-12-22).
+
+A first version traced at full size from the enlarged inputs: the copy went away, but so did every
+reflection. The trace takes the surface direction from `dFdx`/`dFdy` of the reconstructed position,
+and depth enlarged with nearest filtering has equal neighbours, so its test rejected each pixel.
+Clearing stale target contents after a size change did not help either.

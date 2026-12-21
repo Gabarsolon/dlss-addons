@@ -1,4 +1,4 @@
-Wolfenstein: The New Order (2014) - DLAA and DLSS Super Resolution 0.1.1 (pre-release)
+Wolfenstein: The New Order (2014) - DLAA and DLSS Super Resolution 0.1.2 (pre-release)
 Windows x64, OpenGL, Steam version. Not for The Old Blood or the later games.
 
 Requirements
@@ -30,14 +30,16 @@ DLSS model: Default (DLSS decides) unless you pick one. Sharpening: 0 to 1.
 Disable depth of field sets the game's r_postProcessDofMode to -1 while ticked
 and puts the old value back when unticked.
 Jitter strength 1.0 is what DLSS expects; leave it there.
+Object motion vectors gives characters, hands, the weapon, doors and vehicles
+their real motion. Leave it on unless something looks wrong with it.
 Enable hotkeys at the bottom of the panel disables all add-on shortcuts.
 Overlay controls remain usable with hotkeys disabled.
 
 Fresh-install defaults: DLAA on in DLAA (100%) mode, model Default,
-Sharpening 0.30, Disable depth of field off, jitter strength 1.0, hotkeys on.
+Sharpening 0.50, Object motion vectors on, Disable depth of field off, jitter strength 1.0, hotkeys on.
 Saved settings in wnodlaa.ini take precedence.
 
-Updating from 0.1.0: close the game and replace wnodlss.addon64.
+Updating from an older version: close the game and replace wnodlss.addon64.
 
 OptiScaler (optional)
 OptiScaler can run FSR in place of this add-on's DLSS. Tested with 0.9.5, with
@@ -53,10 +55,11 @@ MSAA. The add-on sets it to 0 while DLSS is on. If the panel still warns about
 MSAA, set r_multisamples 0 in id5Tweaker.ini and restart the game.
 
 Known limits and testing
-Camera motion only: characters, moving objects and the inside of moving vehicles
-can look softer or leave slight trails. DLSS reads the 8-bit image. The game's frame rate cap (60) is
+Smoke, fire, glass and other see-through effects use camera motion only and can
+leave slight trails. DLSS reads the 8-bit image. The game's frame rate cap (60) is
 the game's own; this add-on does not change it.
-The exact 0.1.1 file was played at 2560x1440 on an NVIDIA RTX card.
+Played at 2560x1440 on an NVIDIA RTX card. The last build played differs from this
+file only in the sharpening default.
 Not tested: AMD and Intel cards, the MSAA switch against id5 Tweaker's default
 settings, long sessions, other resolutions, HDR, Screen Space Reflections off.
 Video cutscenes are not processed.

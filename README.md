@@ -13,7 +13,7 @@ game's own colour, depth and motion vectors.
 | Resident Evil 2 (2019), DX11 non-RT | [re2](re2) | [re2-v1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/re2-v1.0.1) | [Nexus Mods](https://www.nexusmods.com/residentevil22019/mods/3307) |
 | The Evil Within (2014) | [evilwithin](evilwithin) | [evilwithin-v1.0.2](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin-v1.0.2) (pre-release) | [Nexus Mods](https://www.nexusmods.com/theevilwithin/mods/76) |
 | The Evil Within 2 (2017) | [evilwithin2](evilwithin2) | [evilwithin2-v0.1.0](https://github.com/Gabarsolon/dlss-addons/releases/tag/evilwithin2-v0.1.0) (pre-release) | [Nexus Mods](https://www.nexusmods.com/theevilwithin2/mods/43) |
-| Wolfenstein: The New Order (2014) | [wolfneworder](wolfneworder) | [wolfneworder-v0.1.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/wolfneworder-v0.1.1) (pre-release) | [Nexus Mods](https://www.nexusmods.com/wolfensteintheneworder/mods/30) |
+| Wolfenstein: The New Order (2014) | [wolfneworder](wolfneworder) | [wolfneworder-v0.1.2](https://github.com/Gabarsolon/dlss-addons/releases/tag/wolfneworder-v0.1.2) (pre-release) | [Nexus Mods](https://www.nexusmods.com/wolfensteintheneworder/mods/30) |
 
 Each folder has its own requirements, install steps and known issues. All need an
 NVIDIA RTX card, ReShade with full add-on support and `nvngx_dlss.dll` from
