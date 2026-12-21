@@ -1,0 +1,4 @@
+0.1.0 - First pre-release
+DLAA and DLSS Super Resolution (Quality, Balanced, Performance, Ultra
+performance) for the OpenGL game. DLSS model selector, sharpening, depth-of-field
+switch. Development builds played; the exact single-file build has not been.

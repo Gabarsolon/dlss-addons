@@ -1,0 +1,60 @@
+[size=4][b]DLAA and DLSS Super Resolution for Wolfenstein: The New Order (2014)[/b][/size]
+Replaces the game's own post anti-aliasing with NVIDIA DLAA at native resolution, or DLSS Super Resolution at a lower render scale. A ReShade add-on for the Windows x64 OpenGL game (Steam version).
+
+[b]Version 0.1.0 is a pre-release.[/b] The development builds were played at 2560x1440; the exact single-file package has not been.
+
+[size=4][b]Features[/b][/size]
+[list]
+[*][b]DLAA[/b] at 100% render scale.
+[*][b]DLSS Super Resolution[/b]: Quality 67%, Balanced 58%, Performance 50%, Ultra performance 33%, through the engine's own resolution scale. DLSS runs before the colour grade, which is then drawn again at full resolution.
+[*]In Super Resolution, texture detail and character shadow sizes are kept at the output resolution's level.
+[*][b]DLSS model selector[/b], left to DLSS by default.
+[*][b]Sharpening[/b] slider for the DLSS/DLAA output.
+[*][b]Disable depth of field[/b] checkbox.
+[*][b]F8[/b] toggle and a persistent [b]Enable hotkeys[/b] checkbox.
+[*]One add-on file, no development tools.
+[/list]
+
+[size=4][b]Requirements[/b][/size]
+[list]
+[*]Wolfenstein: The New Order, Windows x64, Steam version. Not The Old Blood or the later games.
+[*]NVIDIA RTX graphics card and a compatible driver.
+[*][url=https://reshade.me]ReShade with full add-on support[/url], installed for [b]OpenGL[/b]. Development testing used 6.8.0.
+[*][b]nvngx_dlss.dll[/b] from [url=https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel]NVIDIA's DLSS repository[/url]. Download separately; it is not included.
+[*][url=https://aka.ms/vs/17/release/vc_redist.x64.exe]Microsoft Visual C++ Redistributable, x64[/url].
+[*][b]Screen Space Reflections ON[/b] in the game's Advanced video options (any level): the add-on reads the camera from that pass.
+[/list]
+
+[size=4][b]Install[/b][/size]
+[list=1]
+[*]Close the game.
+[*]Install ReShade with full add-on support for [b]WolfNewOrder_x64.exe[/b], choosing [b]OpenGL[/b]. No shader preset is needed.
+[*]Extract the mod ZIP into the folder containing WolfNewOrder_x64.exe.
+[*]Put nvngx_dlss.dll in the same folder.
+[*]Keep Screen Space Reflections on. Disable other DLSS/FSR add-ons and upscaling injectors.
+[*]Open ReShade with [b]Home[/b] and select [b]Wolfenstein TNO DLSS[/b].
+[/list]
+
+[size=4][b]Controls and defaults[/b][/size]
+[b]F8[/b] toggles the add-on. [b]Enable hotkeys[/b] at the bottom of the panel disables all add-on shortcuts; overlay controls remain available. Settings save to [b]wnodlaa.ini[/b]; saved choices take precedence.
+New installs: DLAA on in DLAA (100%) mode, model Default, Sharpening 0.30, depth of field unchanged, jitter strength 1.0, hotkeys on.
+
+[size=4][b]Testing and known limits[/b][/size]
+[list]
+[*]Played in development builds at 2560x1440: DLAA and the Super Resolution modes, hand flicker fix, face shadows in Super Resolution, the camera shimmer fix.
+[*][b]Camera motion vectors only.[/b] Characters and moving objects can leave slight trails.
+[*]The exact 0.1.0 binary is unplayed. Untested: cutscenes, menus in Super Resolution, long sessions, other resolutions and GPUs, HDR, Screen Space Reflections off.
+[*]The game's 60 fps cap is the game's own; this add-on does not change it.
+[/list]
+
+[size=4][b]Troubleshooting[/b][/size]
+"Camera not found" in the panel: turn on Screen Space Reflections and load a gameplay scene. Panel missing: check ReShade has full add-on support, was installed for OpenGL, and wnodlss.addon64 is next to WolfNewOrder_x64.exe.
+For reports include [b]wnodlaa.log[/b], [b]ReShade.log[/b], GPU, driver, resolution, mode and steps.
+
+[size=4][b]Uninstall[/b][/size]
+Close the game and remove wnodlss.addon64. Optionally remove wnodlaa.ini and wnodlaa.log. Remove nvngx_dlss.dll only if no other mod needs it. ReShade is separate.
+
+[size=4][b]Source and credits[/b][/size]
+[url=https://github.com/Gabarsolon/dlss-addons]Source code[/url] under the MIT license.
+[url=https://github.com/Gabarsolon/dlss-addons/releases/tag/wolfneworder-v0.1.0]GitHub release 0.1.0[/url]. ReShade by crosire; DLSS by NVIDIA. This software contains source code provided by NVIDIA Corporation.
+Not affiliated with MachineGames, Bethesda or NVIDIA. Play offline.

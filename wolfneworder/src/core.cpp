@@ -1,0 +1,1171 @@
+// Hot-swappable core: DLAA, frame capture, overlay. Reloads while the game runs.
+// WNO_RELEASE (build_release.bat) builds it into the loader and leaves out every development tool.
+#define NOMINMAX
+#define ImTextureID ImU64
+#include "host.h"
+#include "version.h"
+#include <cstring>
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <GL/gl.h>
+#include <wrl/client.h>
+#include <nvsdk_ngx.h>
+#include <nvsdk_ngx_helpers.h>
+#include <unordered_map>
+#include <atomic>
+#include <cstdio>
+#include <thread>
+#include <vector>
+#include <unordered_set>
+#include <algorithm>
+#include <cmath>
+
+using namespace reshade::api;
+using reshade::addon_event;
+
+namespace {
+const wno::Host *g_host = nullptr;
+std::wstring g_ini;
+FILE *g_logfile = nullptr;
+
+bool g_hotkeys = true;
+// Jitter (on while DLAA is on): fractional viewport offset on scene geometry draws.
+bool g_dlaa = false, g_no_dof = false, g_hide = false;
+uint32_t g_hide_vs = 0;
+// Stepper for the debug hide tool: every vertex shader that drew into a scene target last frame.
+std::mutex g_seen_mutex;
+std::unordered_set<uint32_t> g_seen_now;
+std::vector<uint32_t> g_seen_list;
+int g_step = 0; bool g_step_follow = true; bool g_auto_step = false; unsigned g_auto_frame = 0;
+
+char g_hide_text[16] = "c4fa6c6a";
+float g_sharpness = 0.3f;
+// Super Resolution: the engine's own resolution scale (rs_* variables, as in The Evil Within).
+struct QualityMode { const char *name; float scale; };
+constexpr QualityMode kQualityModes[] = { { "DLAA (100%)", 1.0f }, { "Quality (67%)", 0.667f }, { "Balanced (58%)", 0.58f },
+	{ "Performance (50%)", 0.5f }, { "Ultra performance (33%)", 0.333f } };
+constexpr int kQualityCount = sizeof(kQualityModes) / sizeof(kQualityModes[0]);
+int g_quality = 0;
+constexpr unsigned kModels[] = { 0, 5, 6, 10, 11, 12, 13 };
+constexpr int kModelCount = sizeof(kModels) / sizeof(kModels[0]);
+constexpr char kModelNames[] = "Default (DLSS decides)\0E (deprecated)\0F (deprecated)\0J\0K\0L\0M\0";
+unsigned g_model = 0;
+float g_jitter_strength = 1.0f; // pixels, peak to peak
+bool g_seq_on_f11 = false; // development: F11 records a shimmer sequence instead of a capture
+int g_hands_distance = 0; // world units; motion is zero closer than this (first-person hands), 0 = off
+
+void log(const char *fmt, ...)
+{
+	if (!g_logfile) return;
+	va_list args; va_start(args, fmt);
+	vfprintf(g_logfile, fmt, args); fputc('\n', g_logfile); fflush(g_logfile);
+	va_end(args);
+}
+int read_int(const wchar_t *key, int fallback) { return GetPrivateProfileIntW(L"DLSS", key, fallback, g_ini.c_str()); }
+void write_int(const wchar_t *key, int value) { WritePrivateProfileStringW(L"DLSS", key, std::to_wstring(value).c_str(), g_ini.c_str()); }
+void save() { write_int(L"Dlaa", g_dlaa); write_int(L"NoDof", g_no_dof); write_int(L"SharpHundredths", int(g_sharpness * 100.0f + 0.5f)); write_int(L"Quality", g_quality); write_int(L"Model", int(g_model)); write_int(L"JitterTenths", int(g_jitter_strength * 10.0f + 0.5f)); write_int(L"Hotkeys", g_hotkeys);
+#ifndef WNO_RELEASE
+	write_int(L"HandsDistance", g_hands_distance); write_int(L"F11Sequence", g_seq_on_f11);
+#endif
+}
+
+#include "cvar.h"
+#include "interop.h"
+#include "dlss.h"
+dlss::Engine g_engine;
+uint64_t g_dlaa_done = 0, g_grade_frame = 0; // frame in which the grade pass was reached: nothing after it is jittered
+
+#ifndef WNO_RELEASE
+// ---- HDR state log -------------------------------------------------------------------------
+// Logs every change of a display's advanced colour (HDR) state with the window's state, to find
+// what turns HDR off while the game has focus.
+std::wstring g_hdr_last;
+unsigned g_hdr_tick = 0;
+void log_hdr(HWND hwnd)
+{
+	if (++g_hdr_tick % 20) return;
+	UINT32 paths = 0, modes = 0;
+	if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &paths, &modes) != ERROR_SUCCESS) return;
+	std::vector<DISPLAYCONFIG_PATH_INFO> p(paths); std::vector<DISPLAYCONFIG_MODE_INFO> m(modes);
+	if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &paths, p.data(), &modes, m.data(), nullptr) != ERROR_SUCCESS) return;
+	wchar_t text[256]; std::wstring state;
+	for (UINT32 i = 0; i < paths; ++i)
+	{
+		DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO info{};
+		info.header = { DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof(info), p[i].targetInfo.adapterId, p[i].targetInfo.id };
+		if (DisplayConfigGetDeviceInfo(&info.header) != ERROR_SUCCESS) continue;
+		swprintf(text, 256, L"[%u supported=%u enabled=%u enc=%d bpc=%u] ", i, info.advancedColorSupported, info.advancedColorEnabled, (int)info.colorEncoding, info.bitsPerColorChannel);
+		state += text;
+	}
+	RECT r{}; GetWindowRect(hwnd, &r);
+	swprintf(text, 256, L"fg=%d style=%08llx rect=%ld,%ld,%ld,%ld", GetForegroundWindow() == hwnd, (long long)GetWindowLongPtrW(hwnd, GWL_STYLE), r.left, r.top, r.right, r.bottom);
+	const std::wstring now_hdr = state, full = state + text;
+	if (now_hdr != g_hdr_last) { g_hdr_last = now_hdr; log("hdr %ls", full.c_str()); }
+}
+
+#endif
+
+// ---- Pipeline classes and camera matrices -------------------------------------------------------
+// scene_vs: the vertex shader reads in_Normal (world meshes). ssr: the SSR pass (fragment shader
+// c038e9ce) receives the world-to-clip rows as _fa_[8..11] = words 32..47 of its uniform block.
+struct PipeClass { bool scene_vs = false, ssr = false, grade = false, final_copy = false; uint32_t vs = 0, fs = 0; int vt_index = -1, vt_component = 0; };
+std::mutex g_class_mutex;
+std::unordered_map<uint64_t, PipeClass> g_classes;
+PipeClass classify(uint64_t pipe)
+{
+	{
+		const std::lock_guard lock(g_class_mutex);
+		auto it = g_classes.find(pipe);
+		if (it != g_classes.end()) return it->second;
+	}
+	PipeClass c;
+	{
+		const std::lock_guard lock(g_host->metadata->mutex);
+		auto it = g_host->metadata->programs.find(pipe);
+		if (it == g_host->metadata->programs.end()) return c; // not known yet: do not cache
+		// Any vertex shader that transforms by matrices (meshes, particles, light volumes). Full-screen
+		// shaders just pass in_Position through.
+		c.scene_vs = it->second.source[1].find("_va_[") != std::string::npos;
+		c.ssr = it->second.hash[5] == 0xc038e9ce;
+		c.grade = it->second.hash[5] == 0xa8439887;
+		c.final_copy = it->second.hash[5] == 0x419dac37; // scales the render area up to the back buffer
+		c.vs = it->second.hash[1]; c.fs = it->second.hash[5];
+		// Virtual texture sampling takes its LOD from screen derivatives times widthInTexels.
+		const std::string &fs_source = it->second.source[5];
+		const size_t at = fs_source.find("widthInTexels = _fa_[");
+		if (at != std::string::npos)
+		{
+			const char *p = fs_source.c_str() + at + 21;
+			c.vt_index = atoi(p);
+			const char *dot = strchr(p, '.');
+			if (dot) c.vt_component = dot[1] == 'x' ? 0 : dot[1] == 'y' ? 1 : dot[1] == 'z' ? 2 : 3;
+		}
+	}
+	const std::lock_guard lock(g_class_mutex);
+	g_classes[pipe] = c;
+	return c;
+}
+float g_vp_cur[16] = {}, g_vp_prev[16] = {}, g_inv_cur[16] = {};
+// Reprojection from this frame's (uv, depth, 1) straight to last frame's clip space, multiplied in
+// double precision. The world positions are thousands of units from the origin: going through them
+// in the shader's float precision made the motion vectors jump by tenths of a pixel every frame,
+// which DLSS showed as shimmer and ghosting. The shader then multiplies by an identity "previous".
+float g_reproj[16] = {};
+constexpr float kIdentity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+const float *reprojection()
+{
+	for (int r = 0; r < 4; ++r)
+		for (int c = 0; c < 4; ++c)
+		{
+			double sum = 0;
+			for (int k = 0; k < 4; ++k) sum += double(g_vp_prev[r * 4 + k]) * double(g_inv_cur[k * 4 + c]);
+			g_reproj[r * 4 + c] = float(sum);
+		}
+	return g_reproj;
+}
+bool g_vp_valid = false, g_vp_prev_valid = false;
+unsigned g_vp_updates = 0;
+float g_jx = 0.0f, g_jy = 0.0f;
+// Render area (lower-left of the scene targets): the grade pass's viewport. Equal to the target size
+// unless the engine's resolution scale is on.
+uint32_t g_render_w = 0, g_render_h = 0;
+// Set while the add-on draws through GL itself (DLSS inputs, replays): ReShade reports those draws too.
+bool g_in_replay = false;
+bool g_rs_written_flag = false; // the engine scale is ours and below 1
+float g_inv_scale[2] = { 1.0f, 1.0f }; // screen uv to the uv the SSR inverse matrix takes
+unsigned g_jitter_frame = 0;
+
+float halton(unsigned index, unsigned base)
+{
+	float f = 1.0f, r = 0.0f;
+	for (; index; index /= base) { f /= base; r += f * (index % base); }
+	return r;
+}
+
+// ---- Frame capture ----------------------------------------------------------------------
+// F11 records the next frame. Used GLSL goes to wnodlaa_capture; it is game source: never commit.
+std::mutex g_cap_mutex;
+FILE *g_cap = nullptr;
+std::atomic<bool> g_capturing = false;
+bool g_key_down = false;
+uint32_t g_frame = 0, g_draw = 0;
+std::unordered_set<uint64_t> g_used;
+thread_local uint64_t t_pipe = 0, t_rtv0 = 0, t_dsv = 0;
+thread_local viewport t_vp = {};
+thread_local uint32_t t_rt_w = 0, t_rt_h = 0, t_ds_w = 0, t_ds_h = 0;
+uint32_t g_scene_w = 0, g_scene_h = 0; // size of the image DLSS works on, taken at the grade pass
+thread_local bool t_jittered = false, t_in_viewport = false;
+thread_local unsigned t_jitter_frame = 0;
+
+bool g_gl_loaded = false;
+uint32_t g_hide_fs = 0;
+#ifndef WNO_RELEASE
+bool g_watch_all = false; // capture: log sampler textures of every draw
+std::wstring capture_dir() { return std::wstring(g_host->dir) + L"\\wnodlaa_capture"; }
+
+// Capture only: which GL texture feeds each named sampler of a watched program. Reads the GL state
+// of the render thread and restores the active texture unit.
+void log_samplers(uint64_t pipe)
+{
+	if (!g_gl_loaded) { g_gl_loaded = interop::load_functions(log); if (!g_gl_loaded) return; }
+	static const char *names[] = { "samp_viewcolormap", "samp_viewdepthmap", "samp_viewnormalmap", "samp_viewtarget", "samp_currentrendermap", "samp_transmap1",
+		"samp_hazeflaremap", "samp_glaremap", "samp_transmap", "samp_adaptiveluminance", "samp_postdistortionmap" };
+	const GLuint program = GLuint(pipe & 0xffffffff);
+	GLint active = 0; glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	for (const char *name : names)
+	{
+		const GLint location = interop::glGetUniformLocation(program, name);
+		if (location < 0) continue;
+		GLint unit = -1; interop::glGetUniformiv(program, location, &unit);
+		if (unit < 0 || unit > 31) continue;
+		interop::glActiveTexture(interop::GL_TEXTURE0_ + unit);
+		GLint texture = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+		GLint w = 0, h = 0, format = 0;
+		if (texture) {
+			interop::glGetTextureLevelParameteriv(texture, 0, GL_TEXTURE_WIDTH, &w);
+			interop::glGetTextureLevelParameteriv(texture, 0, GL_TEXTURE_HEIGHT, &h);
+			interop::glGetTextureLevelParameteriv(texture, 0, 0x1003 /* GL_TEXTURE_INTERNAL_FORMAT */, &format);
+		}
+		if (g_cap) fprintf(g_cap, "T %s unit=%d tex=%d %dx%d internal=0x%x\n", name, unit, texture, w, h, format);
+	}
+	interop::glActiveTexture(active);
+}
+
+// Capture only: writes a colour texture as it is before draw number g_dump_at (development aid).
+unsigned g_dump_at = 0; GLuint g_dump_tex = 0;
+uint32_t g_dump_fs = 0; int g_dump_rel = 0; unsigned g_dump_anchor = 0; // dump relative to the first draw of a fragment shader
+void write_bmp(const wchar_t *name, const uint8_t *bgra, uint32_t w, uint32_t h)
+{
+	FILE *f = _wfopen(name, L"wb");
+	if (!f) return;
+	BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+	ih.biSize = sizeof ih; ih.biWidth = LONG(w); ih.biHeight = LONG(h); ih.biPlanes = 1; ih.biBitCount = 32; ih.biCompression = BI_RGB;
+	fh.bfType = 0x4d42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = DWORD(fh.bfOffBits + size_t(w) * h * 4);
+	fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f); fwrite(bgra, 1, size_t(w) * h * 4, f); fclose(f);
+}
+void dump_texture(GLuint texture, unsigned at)
+{
+	if (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log))) return;
+	GLint w = 0, h = 0;
+	interop::glGetTextureLevelParameteriv(texture, 0, GL_TEXTURE_WIDTH, &w);
+	interop::glGetTextureLevelParameteriv(texture, 0, GL_TEXTURE_HEIGHT, &h);
+	if (w <= 0 || h <= 0) { log("dump: texture %u has no level 0", texture); return; }
+	std::vector<uint8_t> pixels(size_t(w) * h * 4);
+	GLint pack_alignment = 0, pack_buffer = 0;
+	glGetIntegerv(0x0D05, &pack_alignment); glGetIntegerv(0x88ED, &pack_buffer);
+	glPixelStorei(0x0D05, 1); if (pack_buffer) interop::glBindBuffer(0x88EB, 0);
+	while (glGetError() != GL_NO_ERROR) {}
+	interop::glGetTextureImage(texture, 0, 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, GLsizei(pixels.size()), pixels.data());
+	const GLenum error = glGetError();
+	if (pack_buffer) interop::glBindBuffer(0x88EB, GLuint(pack_buffer));
+	glPixelStorei(0x0D05, pack_alignment);
+	wchar_t name[MAX_PATH]; swprintf(name, MAX_PATH, L"%s\\tex_%u_before_%u.bmp", capture_dir().c_str(), texture, at);
+	if (error == GL_NO_ERROR) write_bmp(name, pixels.data(), uint32_t(w), uint32_t(h));
+	log("dump texture %u before draw %u: %dx%d error 0x%x", texture, at, w, h, error);
+}
+
+void record(command_list *cmd, const char *kind, uint32_t a, uint32_t b)
+{
+	if (!g_capturing) return;
+	if (g_dump_fs && !g_dump_anchor && classify(t_pipe).fs == g_dump_fs) { g_dump_anchor = g_draw; if (g_dump_rel == 0) dump_texture(g_dump_tex, g_draw); }
+	if (g_dump_fs && g_dump_anchor && g_dump_rel > 0 && g_draw == g_dump_anchor + unsigned(g_dump_rel)) dump_texture(g_dump_tex, g_draw);
+	if (!g_dump_fs && g_dump_at && g_draw == g_dump_at && g_dump_tex) dump_texture(g_dump_tex, g_dump_at);
+	device *dev = cmd->get_device();
+	uint32_t w = 0, h = 0, f = 0, df = 0;
+	if (t_rtv0) { auto d = dev->get_resource_desc(dev->get_resource_from_view({t_rtv0})); w = d.texture.width; h = d.texture.height; f = (uint32_t)d.texture.format; }
+	if (t_dsv) df = (uint32_t)dev->get_resource_desc(dev->get_resource_from_view({t_dsv})).texture.format;
+	uint32_t vs = 0, fs = 0, cs = 0; bool known = false;
+	{
+		const std::lock_guard lock(g_host->metadata->mutex);
+		auto it = g_host->metadata->programs.find(t_pipe);
+		if (it != g_host->metadata->programs.end()) { known = true; vs = it->second.hash[1]; fs = it->second.hash[5]; cs = it->second.hash[7]; }
+	}
+	const std::lock_guard lock(g_cap_mutex);
+	if (!g_cap) return;
+	if (known) g_used.insert(t_pipe);
+	const bool watched = fs == 0xa8439887 || fs == 0xc038e9ce || fs == 0x6d720456 || fs == 0x419dac37 || fs == 0xa48bf858 || fs == 0x0088d2b1 || fs == 0x578d439b || g_watch_all;
+	fprintf(g_cap, "%u %s %u %u p=%llx%s vs=%08x fs=%08x cs=%08x rt=%ux%u fmt=%u ds=%u vp=%.0fx%.0f dr=%.3f-%.3f j=%d rtv=%llx\n",
+		g_draw++, kind, a, b, (unsigned long long)t_pipe, known ? "" : "?", vs, fs, cs, w, h, f, df, t_vp.width, t_vp.height, t_vp.min_depth, t_vp.max_depth, t_jittered ? 1 : 0, (unsigned long long)t_rtv0);
+	if (watched) log_samplers(t_pipe);
+}
+void end_capture()
+{
+	const std::lock_guard lock(g_cap_mutex);
+	g_capturing = false;
+	if (g_cap) { fclose(g_cap); g_cap = nullptr; }
+	const std::lock_guard meta(g_host->metadata->mutex);
+	for (uint64_t handle : g_used)
+	{
+		auto it = g_host->metadata->programs.find(handle);
+		if (it == g_host->metadata->programs.end()) continue;
+		for (int t = 1; t < 8; ++t)
+			if (!it->second.source[t].empty())
+			{
+				wchar_t name[MAX_PATH];
+				swprintf(name, MAX_PATH, L"%s\\%d_%08x.glsl", capture_dir().c_str(), t, it->second.hash[t]);
+				if (FILE *f = _wfopen(name, L"wb")) { fwrite(it->second.source[t].data(), 1, it->second.source[t].size(), f); fclose(f); }
+			}
+	}
+	g_used.clear();
+	log("capture written, %u draws", g_draw);
+}
+void begin_capture()
+{
+	CreateDirectoryW(capture_dir().c_str(), nullptr);
+	g_dump_anchor = 0;
+	wchar_t name[MAX_PATH];
+	swprintf(name, MAX_PATH, L"%s\\frame_%u.txt", capture_dir().c_str(), g_frame);
+	const std::lock_guard lock(g_cap_mutex);
+	g_draw = 0; g_cap = _wfopen(name, L"w");
+	g_capturing = g_cap != nullptr;
+}
+#else
+void record(command_list *, const char *, uint32_t, uint32_t) {}
+#endif
+bool g_capture_request = false, g_interop_request = false, g_f8_down = false;
+
+// Vertex array state binds as an input-assembler pipeline (handle tag 0x8074); only shader programs count.
+void bind_pipeline(command_list *, pipeline_stage stages, pipeline handle)
+{
+	constexpr uint32_t shader_stages = (uint32_t)pipeline_stage::vertex_shader | (uint32_t)pipeline_stage::pixel_shader | (uint32_t)pipeline_stage::compute_shader;
+	if ((uint32_t)stages & shader_stages) t_pipe = handle.handle;
+}
+void bind_viewports(command_list *, uint32_t first, uint32_t count, const viewport *vp)
+{
+	if (t_in_viewport) return; // our own jittered viewport
+	if (count && first == 0) { t_vp = vp[0]; t_jittered = false; } // the game set the real state
+}
+void bind_targets(command_list *cmd, uint32_t count, const resource_view *rtvs, resource_view dsv)
+{
+	t_rtv0 = count ? rtvs[0].handle : 0; t_dsv = dsv.handle; t_rt_w = t_rt_h = t_ds_w = t_ds_h = 0;
+	device *dev = cmd->get_device();
+	if (t_rtv0)
+	{
+		const auto d = dev->get_resource_desc(dev->get_resource_from_view({t_rtv0}));
+		t_rt_w = d.texture.width; t_rt_h = d.texture.height;
+	}
+	if (t_dsv)
+	{
+		const auto d = dev->get_resource_desc(dev->get_resource_from_view({t_dsv}));
+		t_ds_w = d.texture.width; t_ds_h = d.texture.height;
+	}
+}
+
+// The GL texture bound to a named sampler of the current program, read from the render thread's GL state.
+GLuint bound_texture(uint64_t pipe, const char *name)
+{
+	if (!g_gl_loaded) { g_gl_loaded = interop::load_functions(log); if (!g_gl_loaded) return 0; }
+	const GLuint program = GLuint(pipe & 0xffffffff);
+	const GLint location = interop::glGetUniformLocation(program, name);
+	if (location < 0) return 0;
+	GLint unit = -1; interop::glGetUniformiv(program, location, &unit);
+	if (unit < 0 || unit > 31) return 0;
+	GLint active = 0; glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	interop::glActiveTexture(interop::GL_TEXTURE0_ + unit);
+	GLint texture = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	interop::glActiveTexture(active);
+	return GLuint(texture);
+}
+
+// Catches a crash inside the DLAA code: logs where, and turns DLAA off so the game keeps running.
+int log_fault(EXCEPTION_POINTERS *info)
+{
+	HMODULE module = nullptr; wchar_t name[MAX_PATH] = L"?";
+	GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+		static_cast<LPCWSTR>(info->ExceptionRecord->ExceptionAddress), &module);
+	if (module) GetModuleFileNameW(module, name, MAX_PATH);
+	log("FAULT code=%08lx address=%p offset=0x%llx module=%ls", info->ExceptionRecord->ExceptionCode, info->ExceptionRecord->ExceptionAddress,
+		(unsigned long long)(reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress) - reinterpret_cast<uintptr_t>(module)), name);
+	if (info->ExceptionRecord->NumberParameters >= 2 && info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION)
+		log("FAULT access violation: %s address %p", info->ExceptionRecord->ExceptionInformation[0] ? "write" : "read", (void *)info->ExceptionRecord->ExceptionInformation[1]);
+	return EXCEPTION_EXECUTE_HANDLER;
+}
+bool guarded_init()
+{
+	__try { return g_engine.init(g_host->dir, log); }
+	__except (log_fault(GetExceptionInformation())) { g_dlaa = false; return false; }
+}
+bool guarded_run(GLuint color, GLuint depth, const float jitter[2])
+{
+	__try { return g_engine.run(color, depth, t_rt_w, t_rt_h, t_rt_w, t_rt_h, g_inv_scale, reprojection(), kIdentity, jitter, g_frame, false, g_sharpness, color); }
+	__except (log_fault(GetExceptionInformation())) { g_dlaa = false; g_engine.failed = true; return false; }
+}
+
+// Runs once per frame, just before the game's grade pass reads the scene colour.
+void maybe_dlaa()
+{
+	if (g_dlaa && classify(t_pipe).grade) { g_grade_frame = g_frame; g_scene_w = t_rt_w; g_scene_h = t_rt_h; g_render_w = uint32_t(t_vp.width + 0.5f); g_render_h = uint32_t(t_vp.height + 0.5f); }
+	if (!g_dlaa || g_dlaa_done == g_frame || !g_vp_valid || !g_vp_prev_valid || !classify(t_pipe).grade) return;
+	g_dlaa_done = g_frame;
+	if (g_quality != 0) return; // Super Resolution runs at the final copy (sr_final_copy)
+	if (!g_gl_loaded) g_gl_loaded = interop::load_functions(log); // the GL entry points belong to this core copy
+	if (!g_gl_loaded) { g_dlaa = false; return; }
+	if (!g_engine.ready && !g_engine.failed) guarded_init();
+	if (!g_engine.ready) return;
+	const GLuint color = bound_texture(t_pipe, "samp_viewcolormap"), depth = bound_texture(t_pipe, "samp_viewdepthmap");
+	if (!color || !depth || !t_rt_w || !t_rt_h) return;
+	const float jitter[2] = { g_jx, g_jy };
+	g_in_replay = true; guarded_run(color, depth, jitter); g_in_replay = false;
+}
+
+// Super Resolution. The engine renders the scene into the lower-left render area of its targets and
+// runs its post chain there. At the grade pass (a8439887) DLSS upscales the clean, ungraded render
+// area to the output size; the add-on then draws the grade once more at full size into its own
+// texture, with the grade's render-area inputs (depth, glare, distortion) stretched to full layout
+// and the two uniforms the engine scales put back (_fa_[1] window scale, _fa_[10].x blur size). The
+// game's own grade still runs at render size, so the chain after it (exposure, haze) is unchanged.
+// The haze flare (0088d2b1) is added to the full-size image the same way, and the final copy
+// (419dac37) shows the full-size image instead of scaling up the render area.
+struct OwnTex { GLuint tex = 0; GLint w = 0, h = 0, format = 0; };
+OwnTex g_full_color, g_full_graded;           // DLSS output (with mips: the grade blurs with them); graded
+std::unordered_map<GLuint, OwnTex> g_stretched; // full-layout copies of render-area textures, by source
+GLuint g_fbo_a = 0, g_fbo_b = 0;
+uint64_t g_sr_frame = 0, g_sr_graded_frame = 0;
+int g_sr_debug = 0; // 1: show the DLSS output without the grade
+
+GLuint g_tri_vbo = 0, g_tri_vao[16] = {};
+
+bool sr_active() { return g_dlaa && g_quality != 0 && g_rs_written_flag; }
+bool own_texture(OwnTex &t, GLint w, GLint h, GLint format, bool mips)
+{
+	if (t.tex && t.w == w && t.h == h && t.format == format) return true;
+	if (t.tex) glDeleteTextures(1, &t.tex);
+	GLint levels = 1;
+	if (mips) for (GLint m = (std::max)(w, h); m > 1; m >>= 1) ++levels;
+	interop::glCreateTextures(GL_TEXTURE_2D, 1, &t.tex);
+	interop::glTextureStorage2D(t.tex, levels, GLenum(format), w, h);
+	t.w = w; t.h = h; t.format = format;
+	return t.tex != 0;
+}
+bool is_depth_format(GLint f) { return f == 0x88F0 || f == 0x81A5 || f == 0x81A6 || f == 0x81A7 || f == 0x8CAC || f == 0x8CAD || f == 0x1902; }
+// Full-layout copy of a texture whose lower-left (fraction of its size) holds the render area.
+GLuint stretched(GLuint source)
+{
+	if (!source) return 0;
+	GLint w = 0, h = 0, format = 0;
+	interop::glGetTextureLevelParameteriv(source, 0, GL_TEXTURE_WIDTH, &w);
+	interop::glGetTextureLevelParameteriv(source, 0, GL_TEXTURE_HEIGHT, &h);
+	interop::glGetTextureLevelParameteriv(source, 0, 0x1003 /* GL_TEXTURE_INTERNAL_FORMAT */, &format);
+	if (w <= 0 || h <= 0 || !g_scene_w || !g_scene_h) return 0;
+	OwnTex &t = g_stretched[source];
+	if (!own_texture(t, w, h, format, false)) return 0;
+	const GLint sw = (std::max)(1, GLint(std::lround(double(w) * g_render_w / g_scene_w)));
+	const GLint sh = (std::max)(1, GLint(std::lround(double(h) * g_render_h / g_scene_h)));
+	const bool depth = is_depth_format(format);
+	const GLenum attachment = depth ? (format == 0x88F0 || format == 0x8CAD ? 0x821A /* DEPTH_STENCIL */ : 0x8D00 /* DEPTH */) : interop::GL_COLOR_ATTACHMENT0_;
+	interop::glNamedFramebufferTexture(g_fbo_a, attachment, source, 0);
+	interop::glNamedFramebufferTexture(g_fbo_b, attachment, t.tex, 0);
+	interop::glBlitNamedFramebuffer(g_fbo_a, g_fbo_b, 0, 0, sw, sh, 0, 0, w, h, depth ? GL_DEPTH_BUFFER_BIT : GL_COLOR_BUFFER_BIT, depth ? GL_NEAREST : GL_LINEAR);
+	interop::glNamedFramebufferTexture(g_fbo_a, attachment, 0, 0);
+	interop::glNamedFramebufferTexture(g_fbo_b, attachment, 0, 0);
+	return t.tex;
+}
+
+// Swaps textures and uniforms of the bound program for one replayed draw and puts them back.
+struct Replay {
+	GLuint program;
+	struct Unit { GLint unit; GLint old; };
+	std::vector<Unit> units;
+	struct Uniform { GLint location; GLfloat old[4]; };
+	std::vector<Uniform> uniforms;
+	explicit Replay(GLuint p) : program(p) {}
+	void texture(const char *sampler, GLuint tex)
+	{
+		const GLint location = interop::glGetUniformLocation(program, sampler);
+		if (location < 0 || !tex) return;
+		GLint unit = -1; interop::glGetUniformiv(program, location, &unit);
+		if (unit < 0 || unit > 31) return;
+		interop::glActiveTexture(interop::GL_TEXTURE0_ + unit);
+		GLint old = 0; glGetIntegerv(GL_TEXTURE_BINDING_2D, &old);
+		glBindTexture(GL_TEXTURE_2D, tex);
+		units.push_back({ unit, old });
+	}
+	// Reads _fa_[index], lets edit change it, uploads it.
+	template <typename F> void uniform(int index, F edit)
+	{
+		char name[16]; snprintf(name, sizeof name, "_fa_[%d]", index);
+		const GLint location = interop::glGetUniformLocation(program, name);
+		if (location < 0) return;
+		Uniform u{ location, {} };
+		interop::glGetUniformfv(program, location, u.old);
+		GLfloat v[4] = { u.old[0], u.old[1], u.old[2], u.old[3] };
+		edit(v);
+		interop::glUniform4fv(location, 1, v);
+		uniforms.push_back(u);
+	}
+	~Replay()
+	{
+		for (auto it = units.rbegin(); it != units.rend(); ++it) { interop::glActiveTexture(interop::GL_TEXTURE0_ + it->unit); glBindTexture(GL_TEXTURE_2D, GLuint(it->old)); }
+		for (const auto &u : uniforms) interop::glUniform4fv(u.location, 1, u.old);
+	}
+};
+
+// Draws the bound draw call again into g_full_graded at full size.
+template <typename F> void replay_full(command_list *cmd, uint32_t count, uint32_t first, int32_t vertex_offset, bool indexed, F setup)
+{
+	GLint draw_fbo = 0, active = 0; GLfloat viewport[4];
+	glGetIntegerv(interop::GL_DRAW_FRAMEBUFFER_BINDING_, &draw_fbo);
+	glGetIntegerv(interop::GL_ACTIVE_TEXTURE_, &active);
+	interop::glGetFloati_v(interop::GL_VIEWPORT_, 0, viewport);
+	const GLboolean scissor = glIsEnabled(interop::GL_SCISSOR_TEST_);
+	{
+		Replay r(GLuint(t_pipe & 0xffffffff));
+		setup(r);
+		interop::glNamedFramebufferTexture(g_fbo_b, interop::GL_COLOR_ATTACHMENT0_, g_full_graded.tex, 0);
+		interop::glBindFramebuffer(interop::GL_DRAW_FRAMEBUFFER_, g_fbo_b);
+		glDisable(interop::GL_SCISSOR_TEST_);
+		interop::glViewportIndexedf(0, 0, 0, float(g_full_graded.w), float(g_full_graded.h));
+		g_in_replay = true;
+		// The game draws its full-screen quads from client-side indices, which cannot be replayed: draw one
+		// full-screen triangle of our own through the game's program (its vertex shader only reads in_Position).
+		(void)cmd; (void)count; (void)first; (void)vertex_offset; (void)indexed;
+		const GLint position = interop::glGetAttribLocation(r.program, "in_Position");
+		if (position >= 0)
+		{
+			GLuint &vao = g_tri_vao[position & 15];
+			if (!vao)
+			{
+				if (!g_tri_vbo)
+				{
+					static const float vertices[] = { -1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1 };
+					interop::glCreateBuffers(1, &g_tri_vbo);
+					interop::glNamedBufferData(g_tri_vbo, sizeof vertices, vertices, 0x88E4 /* GL_STATIC_DRAW */);
+				}
+				interop::glCreateVertexArrays(1, &vao);
+				interop::glVertexArrayVertexBuffer(vao, 0, g_tri_vbo, 0, 16);
+				interop::glEnableVertexArrayAttrib(vao, GLuint(position));
+				interop::glVertexArrayAttribFormat(vao, GLuint(position), 4, GL_FLOAT, 0, 0);
+				interop::glVertexArrayAttribBinding(vao, GLuint(position), 0);
+			}
+			GLint old_vao = 0; glGetIntegerv(interop::GL_VERTEX_ARRAY_BINDING_, &old_vao);
+			interop::glBindVertexArray(vao);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			interop::glBindVertexArray(GLuint(old_vao));
+		}
+		g_in_replay = false;
+	}
+	interop::glNamedFramebufferTexture(g_fbo_b, interop::GL_COLOR_ATTACHMENT0_, 0, 0);
+	interop::glBindFramebuffer(interop::GL_DRAW_FRAMEBUFFER_, GLuint(draw_fbo));
+	interop::glViewportIndexedf(0, viewport[0], viewport[1], viewport[2], viewport[3]);
+	if (scissor) glEnable(interop::GL_SCISSOR_TEST_);
+	interop::glActiveTexture(GLenum(active));
+}
+
+bool sr_run_guarded(GLuint color, GLuint depth, UINT ow, UINT oh, const float jitter[2])
+{
+	__try { return g_engine.run(color, depth, g_render_w, g_render_h, ow, oh, g_inv_scale, reprojection(), kIdentity, jitter, g_frame, false, g_sharpness, g_full_color.tex); }
+	__except (log_fault(GetExceptionInformation())) { g_dlaa = false; g_engine.failed = true; return false; }
+}
+
+// Called before each draw. Returns true when the game's draw must be skipped.
+bool sr_draw(command_list *cmd, uint32_t count, uint32_t first, int32_t vertex_offset, bool indexed)
+{
+	if (g_in_replay || !sr_active()) return false;
+	const PipeClass c = classify(t_pipe);
+	if (c.grade && g_sr_frame != g_frame)
+	{
+		g_sr_frame = g_frame;
+		if (!g_vp_valid || !g_vp_prev_valid || !t_rt_w || !t_rt_h) return false;
+		const UINT W = t_rt_w, H = t_rt_h;
+		if (g_render_w >= W || g_render_h >= H) return false; // engine not scaling (yet)
+		if (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log))) return false;
+		if (!g_engine.ready && !g_engine.failed) guarded_init();
+		if (!g_engine.ready) return false;
+		if (!g_fbo_a) { interop::glCreateFramebuffers(1, &g_fbo_a); interop::glCreateFramebuffers(1, &g_fbo_b); }
+		const GLuint color = bound_texture(t_pipe, "samp_viewcolormap"), depth = bound_texture(t_pipe, "samp_viewdepthmap");
+		if (!color || !depth) return false;
+		if (!own_texture(g_full_color, GLint(W), GLint(H), 0x8058 /* GL_RGBA8 */, true) || !own_texture(g_full_graded, GLint(W), GLint(H), 0x8058, false)) return false;
+		const float jitter[2] = { g_jx, g_jy };
+		g_in_replay = true;
+		const bool ran = sr_run_guarded(color, depth, W, H, jitter);
+		g_in_replay = false;
+		if (!ran) return false;
+		interop::glGenerateTextureMipmap(g_full_color.tex);
+		const GLuint depth_full = stretched(depth), glare_full = stretched(bound_texture(t_pipe, "samp_glaremap")),
+			distortion_full = stretched(bound_texture(t_pipe, "samp_postdistortionmap"));
+		const float sx = float(g_render_w) / W, sy = float(g_render_h) / H;
+		replay_full(cmd, count, first, vertex_offset, indexed, [&](Replay &r) {
+			r.texture("samp_viewcolormap", g_full_color.tex);
+			r.texture("samp_viewdepthmap", depth_full);
+			r.texture("samp_glaremap", glare_full);
+			r.texture("samp_postdistortionmap", distortion_full);
+			r.uniform(1, [&](GLfloat *v) { v[2] *= sx; v[3] *= sy; });  // window scale: 1 / render size -> 1 / output size
+			r.uniform(10, [&](GLfloat *v) { v[0] /= sx; });              // blur size in output pixels
+		});
+		g_sr_graded_frame = g_frame;
+		return false;
+	}
+	if (g_sr_graded_frame != g_frame) return false;
+	if (c.fs == 0x0088d2b1)
+	{
+		const GLuint haze_full = stretched(bound_texture(t_pipe, "samp_hazeflaremap"));
+		const float sx = float(g_render_w) / g_full_graded.w, sy = float(g_render_h) / g_full_graded.h;
+		replay_full(cmd, count, first, vertex_offset, indexed, [&](Replay &r) {
+			r.texture("samp_hazeflaremap", haze_full);
+			r.uniform(2, [&](GLfloat *v) { v[2] += 1.0f - sx; v[3] += 1.0f - sy; }); // mirror clamp: render fraction -> whole
+		});
+		return false;
+	}
+	if (c.final_copy)
+	{
+		// Show the full-size image: blit it to the bound back buffer instead of the game's scaled copy.
+		GLint draw_fbo = 0; glGetIntegerv(interop::GL_DRAW_FRAMEBUFFER_BINDING_, &draw_fbo);
+		const GLboolean scissor = glIsEnabled(interop::GL_SCISSOR_TEST_);
+		glDisable(interop::GL_SCISSOR_TEST_);
+		interop::glNamedFramebufferTexture(g_fbo_a, interop::GL_COLOR_ATTACHMENT0_, g_sr_debug == 1 ? g_full_color.tex : g_full_graded.tex, 0);
+		interop::glBlitNamedFramebuffer(g_fbo_a, GLuint(draw_fbo), 0, 0, g_full_graded.w, g_full_graded.h, 0, 0, g_full_graded.w, g_full_graded.h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+		interop::glNamedFramebufferTexture(g_fbo_a, interop::GL_COLOR_ATTACHMENT0_, 0, 0);
+		if (scissor) glEnable(interop::GL_SCISSOR_TEST_);
+		return true;
+	}
+	return false;
+}
+
+// The SSR pass (c038e9ce) discards where nothing reflects, so its target keeps older contents: the
+// skin pass's hands from the frame before. The composite (bceef930) stretches the whole target over
+// the render area, so with the engine's resolution scale those leftovers showed as a small copy of
+// the hands in the lower-left. Clear the target first while the engine renders smaller.
+uint64_t g_ssr_clear_frame = 0;
+void clear_ssr_target()
+{
+	if (!g_dlaa || g_quality == 0 || !g_rs_written_flag || g_ssr_clear_frame == g_frame || !classify(t_pipe).ssr || !t_rtv0) return;
+	if (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log))) return;
+	g_ssr_clear_frame = g_frame;
+	const GLboolean scissor = glIsEnabled(interop::GL_SCISSOR_TEST_);
+	GLboolean mask[4]; glGetBooleanv(GL_COLOR_WRITEMASK, mask);
+	glDisable(interop::GL_SCISSOR_TEST_); glColorMask(1, 1, 1, 1);
+	const GLfloat zero[4] = {};
+	interop::glClearBufferfv(GL_COLOR, 0, zero);
+	if (scissor) glEnable(interop::GL_SCISSOR_TEST_);
+	glColorMask(mask[0], mask[1], mask[2], mask[3]);
+}
+
+// Texture detail while rendering smaller: virtual texture shaders compute their LOD from screen
+// derivatives times widthInTexels, so scaling that uniform by the render fraction biases the LOD by
+// log2(fraction), for sampling and for the page requests alike. Patched per draw before the grade,
+// put back before the next draw (by program, as another may be bound by then) and at present.
+bool g_vt_enabled = true; uint32_t g_vt_patched = 0;
+struct VtPatch { GLuint program = 0; GLint location = -1; GLfloat old[4] = {}; } g_vt_patch, g_sss_patch;
+std::unordered_map<uint64_t, GLint> g_vt_locations, g_sss_locations;
+// Skin subsurface scattering (533bac8f) blurs with a step of _fa_[3].xy in texture coordinates of the
+// full-size target. In the smaller render area that covers proportionally more of the face, which
+// flattened face shading at low scales: scale the step by the render fraction.
+constexpr uint32_t kSkinSssShaderHash = 0x533bac8f;
+bool g_sss_enabled = true, g_lixel_enabled = true;
+void restore_patch(VtPatch &p)
+{
+	if (p.location < 0) return;
+	interop::glProgramUniform4fv(p.program, p.location, 1, p.old);
+	p.location = -1;
+}
+void vt_restore() { restore_patch(g_vt_patch); restore_patch(g_sss_patch); }
+// The game set the patched uniform itself since: its value stands, nothing to put back. ReShade
+// reports glUniform* with first = location * 4.
+void drop_patch(VtPatch &p, uint32_t first, uint32_t count)
+{
+	if (p.location >= 0 && p.program == GLuint(t_pipe & 0xffffffff) && uint32_t(p.location) * 4 + 4 > first && uint32_t(p.location) * 4 < first + count) p.location = -1;
+}
+// Scales components of _fa_[index] of the bound program until the next draw.
+void patch_uniform(VtPatch &p, std::unordered_map<uint64_t, GLint> &locations, int index, const bool components[4], float factor)
+{
+	const GLuint program = GLuint(t_pipe & 0xffffffff);
+	auto found = locations.find(t_pipe);
+	if (found == locations.end())
+	{
+		char name[16]; snprintf(name, sizeof name, "_fa_[%d]", index);
+		found = locations.emplace(t_pipe, interop::glGetUniformLocation(program, name)).first;
+	}
+	if (found->second < 0) return;
+	GLfloat v[4];
+	interop::glGetUniformfv(program, found->second, v);
+	p.program = program; p.location = found->second;
+	memcpy(p.old, v, sizeof v);
+	for (int i = 0; i < 4; ++i) if (components[i]) v[i] *= factor;
+	interop::glProgramUniform4fv(program, found->second, 1, v);
+}
+void vt_patch()
+{
+	vt_restore();
+	if (!g_vt_enabled || !sr_active() || g_grade_frame == g_frame || !g_scene_w || !g_render_w) return;
+	const PipeClass c = classify(t_pipe);
+	if (c.vt_index < 0 && c.fs != kSkinSssShaderHash) return;
+	if (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log))) return;
+	const float fraction = float(g_render_w) / float(g_scene_w);
+	if (c.vt_index >= 0)
+	{
+		++g_vt_patched;
+		bool components[4] = {}; components[c.vt_component] = true;
+		patch_uniform(g_vt_patch, g_vt_locations, c.vt_index, components, fraction);
+	}
+	if (c.fs == kSkinSssShaderHash && g_sss_enabled)
+	{
+		const bool components[4] = { true, true, false, false };
+		patch_uniform(g_sss_patch, g_sss_locations, 3, components, fraction);
+	}
+}
+
+void note_scene_draw()
+{
+	if (!g_hide || !t_dsv || !t_rtv0 || t_rt_w < 1280) return;
+	const uint32_t vs = classify(t_pipe).vs;
+	if (!vs) return;
+	const std::lock_guard lock(g_seen_mutex);
+	g_seen_now.insert(vs);
+}
+
+// Sub-pixel jitter without touching any matrix: shift the viewport of world-mesh draws that go to a
+// full-size scene target with depth. glViewportIndexedf takes a fractional origin.
+void apply_jitter(command_list *cmd)
+{
+	const bool jit = g_dlaa;
+	if (!jit && !t_jittered) return;
+	// No depth requirement: the skin SSS mask is drawn into a full-size target without depth, and an
+	// unjittered mask under jittered skin made hands flicker. Shadow maps have no colour target.
+	// Depth-only draws into the full-size scene depth count too: the first-person hands and weapon
+	// have a depth pre-pass, and an unjittered one under jittered colour made their edges flicker.
+	// Shadow maps are depth-only at other sizes and stay out.
+	const uint32_t tw = t_rtv0 ? t_rt_w : t_ds_w, th = t_rtv0 ? t_rt_h : t_ds_h;
+	const bool scene_depth = !t_rtv0 && t_dsv && g_scene_w && tw == g_scene_w && th == g_scene_h;
+	// The scene fills the lower-left render area: the whole target, or the engine's scaled part of it.
+	const float aw = g_scene_w && g_render_w ? float(g_render_w) * tw / g_scene_w : float(tw);
+	const float ah = g_scene_h && g_render_h ? float(g_render_h) * th / g_scene_h : float(th);
+	const bool want = jit && g_grade_frame != g_frame && (t_rtv0 || scene_depth) && tw && t_vp.x == 0.0f && t_vp.y == 0.0f &&
+		std::abs(t_vp.width - aw) < 1.5f && std::abs(t_vp.height - ah) < 1.5f && classify(t_pipe).scene_vs;
+	if (!want && !t_jittered) return;
+	if (want && t_jittered && t_jitter_frame == g_jitter_frame) return;
+	viewport v = t_vp;
+	// The offset is in scene pixels: a quarter-size target moves by a quarter as many of its own.
+	if (want) { v.x += g_jx * (g_scene_w ? float(tw) / g_scene_w : 1.0f); v.y += g_jy * (g_scene_h ? float(th) / g_scene_h : 1.0f); }
+	t_in_viewport = true; cmd->bind_viewports(0, 1, &v); t_in_viewport = false;
+	t_jittered = want; t_jitter_frame = g_jitter_frame;
+}
+void seq_scene_matrices();
+bool draw(command_list *cmd, uint32_t v, uint32_t i, uint32_t, uint32_t) { if (g_in_replay) return false; note_scene_draw(); if ((g_hide && classify(t_pipe).vs == g_hide_vs) || (g_hide_fs && classify(t_pipe).fs == g_hide_fs)) return true; clear_ssr_target(); seq_scene_matrices(); vt_patch(); apply_jitter(cmd); maybe_dlaa(); if (sr_draw(cmd, v, i, 0, false)) return true; record(cmd, "draw", v, i); return false; }
+bool draw_indexed(command_list *cmd, uint32_t n, uint32_t i, uint32_t, int32_t vo, uint32_t) { if (g_in_replay) return false; note_scene_draw(); if ((g_hide && classify(t_pipe).vs == g_hide_vs) || (g_hide_fs && classify(t_pipe).fs == g_hide_fs)) return true; clear_ssr_target(); seq_scene_matrices(); vt_patch(); apply_jitter(cmd); maybe_dlaa(); if (sr_draw(cmd, n, i, vo, true)) return true; record(cmd, "idx", n, i); return false; }
+bool dispatch(command_list *cmd, uint32_t x, uint32_t y, uint32_t) { record(cmd, "disp", x, y); return false; }
+
+// glUniform* arrives as push_constants: param is the uniform location, values are 32-bit words.
+void push_constants(command_list *, shader_stage, pipeline_layout, uint32_t param, uint32_t first, uint32_t count, const void *values)
+{
+	drop_patch(g_vt_patch, first, count); drop_patch(g_sss_patch, first, count);
+	if (first == 0 && count >= 48 && classify(t_pipe).ssr)
+	{
+		memcpy(g_vp_cur, static_cast<const float *>(values) + 32, sizeof g_vp_cur);
+		memcpy(g_inv_cur, static_cast<const float *>(values) + 4, sizeof g_inv_cur);
+		g_vp_valid = true; ++g_vp_updates;
+	}
+#ifndef WNO_RELEASE
+	if (!g_capturing) return;
+	const std::lock_guard lock(g_cap_mutex);
+	if (!g_cap) return;
+	fprintf(g_cap, "U p=%llx loc=%u first=%u n=%u:", (unsigned long long)t_pipe, param, first, count);
+	const float *f = static_cast<const float *>(values);
+	for (uint32_t i = 0; i < count && i < 256; ++i) fprintf(g_cap, " %g", f[i]);
+	fputc('\n', g_cap);
+#endif
+}
+
+// Depth of field: r_postProcessDofMode is -1 for off. The original value is restored when unticked.
+cvar::Variable g_dof; bool g_dof_found = false, g_dof_written = false; float g_dof_original = 0.0f;
+void apply_dof()
+{
+	if (!g_dof_found) { g_dof_found = true; g_dof = cvar::find_loose("r_postProcessDofMode"); log("r_postProcessDofMode %s, value %g", g_dof.valid() ? "found" : "not found", g_dof.valid() ? g_dof.read() : 0.0f); }
+	if (!g_dof.valid()) return;
+	if (g_no_dof)
+	{
+		if (!g_dof_written) { g_dof_original = g_dof.read(); g_dof_written = true; }
+		g_dof.write(-1.0f);
+	}
+	else if (g_dof_written) { g_dof.write(g_dof_original); g_dof_written = false; }
+}
+
+// Writes rs_enable / rs_forceFractionX / rs_forceFractionY while DLAA is on with a scaled mode;
+// otherwise puts back the values they had before the add-on wrote them.
+cvar::Variable g_rs_enable, g_rs_x, g_rs_y; bool g_rs_found = false, g_rs_written = false; float g_rs_orig[3] = {};
+// Character shadow maps are sized from their projected size in render pixels (times the lixel scale),
+// capped by a resolution cap that the engine's scale shrinks too (2048 became 688 at a third). Both
+// shrank with the render size: faces lost their self-shadows, first up close (the cap), then at a
+// distance (the lixel scale). Multiplying all four by 1 / scale gives the output resolution's sizes.
+constexpr const char *kLixelNames[] = { "r_selfShadowResolutionCap", "r_dimShadowResolutionCap", "r_selfShadowLixelScale", "r_dimShadowLixelScale" };
+constexpr int kLixels = 4;
+cvar::Variable g_lixel[kLixels]; float g_lixel_orig[kLixels] = {};
+float render_scale() { return g_dlaa ? kQualityModes[g_quality].scale : 1.0f; }
+void apply_scale()
+{
+	if (!g_rs_found)
+	{
+		g_rs_found = true;
+		g_rs_enable = cvar::find_loose("rs_enable"); g_rs_x = cvar::find_loose("rs_forceFractionX"); g_rs_y = cvar::find_loose("rs_forceFractionY");
+		for (int i = 0; i < kLixels; ++i)
+		{
+			g_lixel[i] = cvar::find_loose(kLixelNames[i]);
+			log("%s %s, value %g", kLixelNames[i], g_lixel[i].valid() ? (g_lixel[i].is_float ? "found" : "found (not float)") : "not found", g_lixel[i].valid() ? g_lixel[i].read() : 0.0f);
+		}
+		log("rs_enable %d (%g), rs_forceFractionX %d (%g), rs_forceFractionY %d (%g)", g_rs_enable.valid(), g_rs_enable.valid() ? g_rs_enable.read() : 0.0f,
+			g_rs_x.valid(), g_rs_x.valid() ? g_rs_x.read() : 0.0f, g_rs_y.valid(), g_rs_y.valid() ? g_rs_y.read() : 0.0f);
+	}
+	if (!g_rs_enable.valid() || !g_rs_x.valid() || !g_rs_y.valid() || !g_rs_x.is_float || !g_rs_y.is_float) return;
+	const float scale = render_scale();
+	if (scale < 0.999f)
+	{
+		g_rs_written_flag = true;
+		if (!g_rs_written)
+		{
+			g_rs_orig[0] = g_rs_enable.read(); g_rs_orig[1] = g_rs_x.read(); g_rs_orig[2] = g_rs_y.read(); g_rs_written = true; log("render scale %.3f", scale);
+			for (int i = 0; i < kLixels; ++i) if (g_lixel[i].valid()) g_lixel_orig[i] = g_lixel[i].read();
+		}
+		g_rs_enable.write(1.0f); g_rs_x.write(scale); g_rs_y.write(scale);
+		for (int i = 0; i < kLixels; ++i) if (g_lixel[i].valid() && g_lixel_enabled) g_lixel[i].write(g_lixel_orig[i] / scale);
+		for (int i = 0; i < kLixels; ++i) if (g_lixel[i].valid() && !g_lixel_enabled) g_lixel[i].write(g_lixel_orig[i]);
+		static float logged_scale = 0;
+		if (logged_scale != scale) { logged_scale = scale; for (int i = 0; i < kLixels; ++i) if (g_lixel[i].valid()) log("%s now %g (was %g)", kLixelNames[i], g_lixel[i].read(), g_lixel_orig[i]); }
+	}
+	else if (g_rs_written)
+	{
+		g_rs_enable.write(g_rs_orig[0]); g_rs_x.write(g_rs_orig[1]); g_rs_y.write(g_rs_orig[2]);
+		for (int i = 0; i < kLixels; ++i) if (g_lixel[i].valid()) g_lixel[i].write(g_lixel_orig[i]);
+		g_rs_written = false; g_rs_written_flag = false; log("render scale restored");
+	}
+}
+
+#ifndef WNO_RELEASE
+// Development: shimmer sequence. For kSeqFrames consecutive frames, the centre kSeqW x kSeqH of the
+// final image (also with DLSS off), and with DLSS on of its colour input, depth, motion and output,
+// appended to raw files in the capture folder; seq.txt has one line per frame (jitter, reset, camera).
+constexpr int kSeqW = 640, kSeqH = 360, kSeqFrames = 32;
+int g_seq_left = 0, g_seq_index = 0;
+std::wstring g_seq_dir = L"seq";
+LARGE_INTEGER g_seq_last{};
+struct PackState {
+	GLint alignment = 0, buffer = 0;
+	PackState() { glGetIntegerv(0x0D05, &alignment); glGetIntegerv(0x88ED, &buffer); glPixelStorei(0x0D05, 1); if (buffer) interop::glBindBuffer(0x88EB, 0); }
+	~PackState() { if (buffer) interop::glBindBuffer(0x88EB, GLuint(buffer)); glPixelStorei(0x0D05, alignment); }
+};
+FILE *seq_file(const wchar_t *name, const wchar_t *mode = L"ab")
+{
+	const std::wstring dir = capture_dir() + L"\\" + g_seq_dir;
+	CreateDirectoryW(capture_dir().c_str(), nullptr); CreateDirectoryW(dir.c_str(), nullptr);
+	return _wfopen((dir + L"\\" + name).c_str(), mode);
+}
+void seq_crop(GLuint tex, UINT w, UINT h, GLenum format, GLenum type, size_t pixel_bytes, const wchar_t *name)
+{
+	std::vector<uint8_t> data(size_t(kSeqW) * kSeqH * pixel_bytes);
+	const GLint x = (std::max)(0, GLint(w) / 2 - kSeqW / 2), y = (std::max)(0, GLint(h) / 2 - kSeqH / 2);
+	{ const PackState pack; interop::glGetTextureSubImage(tex, 0, x, y, 0, kSeqW, kSeqH, 1, format, type, GLsizei(data.size()), data.data()); }
+	if (FILE *f = seq_file(name)) { fwrite(data.data(), 1, data.size(), f); fclose(f); }
+}
+uint64_t g_seq_va_frame = ~0ull;
+// The matrices the scene is drawn with: _va_[2..5] (object to clip) and _va_[7..9] (object to world)
+// of the first main scene draw (VS d8b11a86) in the frame.
+void seq_scene_matrices()
+{
+	if (g_seq_left <= 0 || g_seq_va_frame == g_frame || classify(t_pipe).vs != 0xd8b11a86) return;
+	if (!g_gl_loaded && !(g_gl_loaded = interop::load_functions(log))) return;
+	g_seq_va_frame = g_frame;
+	const GLuint program = GLuint(t_pipe & 0xffffffff);
+	if (FILE *f = seq_file(L"seq.txt"))
+	{
+		fprintf(f, "va %d frame=%llu jittered=%d", g_seq_index, (unsigned long long)g_frame, t_jittered ? 1 : 0);
+		for (int index : { 2, 3, 4, 5, 7, 8, 9, 10 })
+		{
+			char name[16]; snprintf(name, sizeof name, "_va_[%d]", index);
+			GLfloat v[4] = {};
+			const GLint location = interop::glGetUniformLocation(program, name);
+			if (location >= 0) interop::glGetUniformfv(program, location, v);
+			fprintf(f, " %d=%.9g,%.9g,%.9g,%.9g", index, v[0], v[1], v[2], v[3]);
+		}
+		fputc('\n', f); fclose(f);
+	}
+}
+void seq_start()
+{
+	g_seq_dir = L"seq_" + std::to_wstring(g_frame) + (g_dlaa ? (g_quality ? L"_sr" : L"_dlaa") : L"_off");
+	for (const wchar_t *name : { L"final.raw", L"in.raw", L"depth.raw", L"mv.raw", L"out.raw", L"seq.txt" }) if (FILE *f = seq_file(name, L"wb")) fclose(f);
+	g_seq_left = kSeqFrames; g_seq_index = 0; QueryPerformanceCounter(&g_seq_last);
+	log("sequence started: %d frames, crop %dx%d", kSeqFrames, kSeqW, kSeqH);
+}
+void seq_recorder(dlss::Engine &, int stage, UINT w, UINT h, UINT ow, UINT oh, bool reset, const float jitter[2], GLuint result)
+{
+	if (g_seq_left <= 0) return;
+	if (stage == 0)
+	{
+		seq_crop(g_engine.color.gl, w, h, GL_RGBA, GL_UNSIGNED_BYTE, 4, L"in.raw");
+		seq_crop(g_engine.depth.gl, w, h, GL_RED, GL_FLOAT, 4, L"depth.raw");
+		seq_crop(g_engine.motion.gl, w, h, 0x8227 /* GL_RG */, GL_FLOAT, 8, L"mv.raw");
+		if (FILE *f = seq_file(L"seq.txt")) { fprintf(f, "run %d frame=%llu render=%ux%u out=%ux%u reset=%d jitter=%.5f,%.5f reported=%.5f,%.5f\n", g_seq_index, (unsigned long long)g_frame, w, h, ow, oh, reset ? 1 : 0, jitter[0], jitter[1], jitter[0] * g_engine.report_sign[0], jitter[1] * g_engine.report_sign[1]); fclose(f); }
+	}
+	else seq_crop(result, ow, oh, GL_RGBA, GL_UNSIGNED_BYTE, 4, L"out.raw");
+}
+void seq_present(effect_runtime *runtime)
+{
+	uint32_t w = 0, h = 0; runtime->get_screenshot_width_and_height(&w, &h);
+	std::vector<uint8_t> data(size_t(kSeqW) * kSeqH * 4);
+	GLint read_fbo = 0, read_buffer = 0;
+	glGetIntegerv(interop::GL_READ_FRAMEBUFFER_BINDING_, &read_fbo); glGetIntegerv(0x0C02, &read_buffer);
+	interop::glBindFramebuffer(interop::GL_READ_FRAMEBUFFER_, 0); glReadBuffer(GL_BACK);
+	{ const PackState pack; glReadPixels(GLint(w / 2) - kSeqW / 2, GLint(h / 2) - kSeqH / 2, kSeqW, kSeqH, GL_RGBA, GL_UNSIGNED_BYTE, data.data()); }
+	glReadBuffer(GLenum(read_buffer)); interop::glBindFramebuffer(interop::GL_READ_FRAMEBUFFER_, GLuint(read_fbo));
+	if (FILE *f = seq_file(L"final.raw")) { fwrite(data.data(), 1, data.size(), f); fclose(f); }
+	LARGE_INTEGER now, freq; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&freq);
+	if (FILE *f = seq_file(L"seq.txt"))
+	{
+		fprintf(f, "present %d frame=%llu dlaa=%d quality=%d dt=%.2fms jitter=%.5f,%.5f vp_updates=%u evaluations=%llu cam=", g_seq_index, (unsigned long long)g_frame, g_dlaa ? 1 : 0, g_quality,
+			1000.0 * double(now.QuadPart - g_seq_last.QuadPart) / double(freq.QuadPart), g_jx, g_jy, g_vp_updates, (unsigned long long)g_engine.evaluations);
+		for (int i = 0; i < 16; ++i) fprintf(f, "%s%.9g", i ? "," : "", g_vp_cur[i]);
+		fprintf(f, " inv=");
+		for (int i = 0; i < 16; ++i) fprintf(f, "%s%.9g", i ? "," : "", g_inv_cur[i]);
+		fputc('\n', f); fclose(f);
+	}
+	g_seq_last = now; ++g_seq_index;
+	if (--g_seq_left == 0) log("sequence written: %d frames", g_seq_index);
+}
+
+// Development only: commands from wnodlaa_cmd.txt in the game folder, read every 30 frames and then
+// deleted. One per line: "capture", "dlaa 0|1", "quality N", "model N", "hide <hash>|off".
+void read_commands()
+{
+	if (g_frame % 30) return;
+	const std::wstring path = std::wstring(g_host->dir) + L"\\wnodlaa_cmd.txt";
+	FILE *f = _wfopen(path.c_str(), L"rb");
+	if (!f) return;
+	char line[128];
+	while (fgets(line, sizeof line, f))
+	{
+		char word[32] = {}, arg[32] = {};
+		if (sscanf(line, "%31s %31s", word, arg) < 1) continue;
+		if (!strcmp(word, "capture")) g_capture_request = true;
+		else if (!strcmp(word, "dlaa")) g_dlaa = atoi(arg) != 0;
+		else if (!strcmp(word, "quality")) g_quality = std::clamp(atoi(arg), 0, kQualityCount - 1);
+		else if (!strcmp(word, "model")) g_model = unsigned(atoi(arg));
+		else if (!strcmp(word, "jitter")) g_jitter_strength = float(atoi(arg)) / 10.0f;
+		else if (!strcmp(word, "sharp")) g_sharpness = float(atoi(arg)) / 100.0f;
+		else if (!strcmp(word, "srdebug")) g_sr_debug = atoi(arg);
+		else if (!strcmp(word, "sss")) g_sss_enabled = atoi(arg) != 0;
+		else if (!strcmp(word, "lixel")) g_lixel_enabled = atoi(arg) != 0;
+		else if (!strcmp(word, "jsign")) { int x = 1, y = 1; sscanf(arg, "%d %d", &x, &y); g_engine.report_sign[0] = float(x); g_engine.report_sign[1] = float(y); log("jitter sign %d %d", x, y); }
+		else if (!strcmp(word, "sequence")) seq_start();
+		else if (!strcmp(word, "vt")) { g_vt_enabled = atoi(arg) != 0; log("vt patch %d, patched draws so far %u\n", g_vt_enabled ? 1 : 0, g_vt_patched); }
+		else if (!strcmp(word, "watchall")) g_watch_all = atoi(arg) != 0;
+		else if (!strcmp(word, "dumpfs")) { unsigned fs = 0, tex = 0; int rel = 0; sscanf(line, "%*s %x %d %u", &fs, &rel, &tex); g_dump_fs = fs; g_dump_rel = rel; g_dump_tex = tex; }
+		else if (!strcmp(word, "dump")) { unsigned at = 0, tex = 0; sscanf(line, "%*s %u %u", &at, &tex); g_dump_at = at; g_dump_tex = tex; }
+		else if (!strcmp(word, "hidefs")) g_hide_fs = strcmp(arg, "off") ? uint32_t(strtoul(arg, nullptr, 16)) : 0;
+		else if (!strcmp(word, "hide")) { g_step_follow = false; g_hide = strcmp(arg, "off") != 0; if (g_hide) { g_hide_vs = uint32_t(strtoul(arg, nullptr, 16)); snprintf(g_hide_text, sizeof g_hide_text, "%08x", g_hide_vs); } }
+		log("command: %s %s", word, arg);
+	}
+	fclose(f);
+	_wremove(path.c_str());
+}
+
+#else
+void seq_scene_matrices() {}
+#endif
+
+void present(effect_runtime *runtime)
+{
+	if (g_gl_loaded) vt_restore();
+#ifndef WNO_RELEASE
+	read_commands();
+#endif
+	apply_dof();
+	apply_scale();
+	g_engine.model = g_model;
+	++g_frame;
+#ifndef WNO_RELEASE
+	g_engine.recorder = seq_recorder;
+	g_engine.hands_distance = float(g_hands_distance);
+	if (g_hide)
+	{
+		const std::lock_guard lock(g_seen_mutex);
+		if (!g_seen_now.empty()) { g_seen_list.assign(g_seen_now.begin(), g_seen_now.end()); std::sort(g_seen_list.begin(), g_seen_list.end()); }
+		g_seen_now.clear();
+		if (g_auto_step && ++g_auto_frame % 120 == 0 && !g_seen_list.empty()) g_step = (g_step + 1) % (int)g_seen_list.size();
+		if (g_step_follow && !g_seen_list.empty()) { g_step = std::clamp(g_step, 0, (int)g_seen_list.size() - 1); g_hide_vs = g_seen_list[g_step]; snprintf(g_hide_text, sizeof g_hide_text, "%08x", g_hide_vs); }
+	}
+#endif
+	if (g_vp_valid)
+	{
+		// Which uv does the inverse matrix take: screen uv, or texture uv of a scaled render area?
+		// Send a point through it and back through the same frame's world-to-clip, in double
+		// precision, and snap to the two possible answers. Using the raw float estimate moved
+		// every pixel's motion by up to 0.4 px sideways, differently each frame: DLSS shimmer.
+		const double q[4] = { 0.25, 0.25, 0.5, 1.0 };
+		double wpos[4], clip[4];
+		for (int r = 0; r < 4; ++r) wpos[r] = q[0] * g_inv_cur[r * 4] + q[1] * g_inv_cur[r * 4 + 1] + q[2] * g_inv_cur[r * 4 + 2] + q[3] * g_inv_cur[r * 4 + 3];
+		if (std::abs(wpos[3]) > 1e-12) { for (int r = 0; r < 3; ++r) wpos[r] /= wpos[3]; wpos[3] = 1.0; }
+		for (int r = 0; r < 4; ++r) clip[r] = wpos[0] * g_vp_cur[r * 4] + wpos[1] * g_vp_cur[r * 4 + 1] + wpos[2] * g_vp_cur[r * 4 + 2] + wpos[3] * g_vp_cur[r * 4 + 3];
+		if (clip[3] > 1e-9)
+		{
+			const double sx = clip[0] / clip[3] * 0.5 + 0.5, sy = clip[1] / clip[3] * 0.5 + 0.5;
+			const double kx = sx > 1e-4 ? q[0] / sx : 1.0, ky = sy > 1e-4 ? q[1] / sy : 1.0;
+			const float fx = g_scene_w && g_render_w ? float(g_render_w) / float(g_scene_w) : 1.0f;
+			const float fy = g_scene_h && g_render_h ? float(g_render_h) / float(g_scene_h) : 1.0f;
+			const float nx = std::abs(kx - fx) < std::abs(kx - 1.0) ? fx : 1.0f;
+			const float ny = std::abs(ky - fy) < std::abs(ky - 1.0) ? fy : 1.0f;
+			if (nx != g_inv_scale[0] || ny != g_inv_scale[1]) log("inverse matrix uv scale %.3f %.3f (measured %.4f %.4f)", nx, ny, kx, ky);
+			g_inv_scale[0] = nx; g_inv_scale[1] = ny;
+		}
+		memcpy(g_vp_prev, g_vp_cur, sizeof g_vp_prev); g_vp_prev_valid = true;
+	}
+	{
+		// 8 phases at full resolution, 8 / scale^2 when rendering smaller (DLSS programming guide).
+		const float scale = g_dlaa ? kQualityModes[g_quality].scale : 1.0f;
+		const unsigned phases = std::clamp(unsigned(std::lround(8.0f / (scale * scale))), 8u, 72u);
+		const unsigned phase = unsigned(g_frame % phases) + 1;
+		g_jx = (halton(phase, 2) - 0.5f) * g_jitter_strength;
+		g_jy = (halton(phase, 3) - 0.5f) * g_jitter_strength;
+		g_jitter_frame = g_frame;
+	}
+#ifndef WNO_RELEASE
+	if (g_seq_left > 0) seq_present(runtime);
+	if (g_capturing)
+	{
+		end_capture();
+		// The finished frame as a BMP next to the capture, to see what the player sees.
+		uint32_t w = 0, h = 0; runtime->get_screenshot_width_and_height(&w, &h);
+		std::vector<uint8_t> pixels(size_t(w) * h * 4);
+		bool shot = false;
+		if (w && h && (g_gl_loaded || (g_gl_loaded = interop::load_functions(log))))
+		{
+			// Back buffer of the default framebuffer, before the swap. Saves and restores what it changes.
+			GLint read_fbo = 0, read_buffer = 0, pack_alignment = 0, pack_buffer = 0;
+			glGetIntegerv(interop::GL_READ_FRAMEBUFFER_BINDING_, &read_fbo); glGetIntegerv(0x0C02 /* GL_READ_BUFFER */, &read_buffer);
+			glGetIntegerv(0x0D05 /* GL_PACK_ALIGNMENT */, &pack_alignment); glGetIntegerv(0x88ED /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack_buffer);
+			interop::glBindFramebuffer(interop::GL_READ_FRAMEBUFFER_, 0);
+			glReadBuffer(GL_BACK); glPixelStorei(0x0D05, 1);
+			if (pack_buffer) interop::glBindBuffer(0x88EB /* GL_PIXEL_PACK_BUFFER */, 0);
+			while (glGetError() != GL_NO_ERROR) {}
+			glReadPixels(0, 0, GLsizei(w), GLsizei(h), 0x80E1 /* GL_BGRA */, GL_UNSIGNED_BYTE, pixels.data());
+			shot = glGetError() == GL_NO_ERROR;
+			if (pack_buffer) interop::glBindBuffer(0x88EB, GLuint(pack_buffer));
+			glPixelStorei(0x0D05, pack_alignment); glReadBuffer(GLenum(read_buffer));
+			interop::glBindFramebuffer(interop::GL_READ_FRAMEBUFFER_, GLuint(read_fbo));
+		}
+		log("screenshot %ux%u %s", w, h, shot ? "ok" : "failed");
+		if (shot)
+		{
+			wchar_t name[MAX_PATH]; swprintf(name, MAX_PATH, L"%s\\frame_%u.bmp", capture_dir().c_str(), unsigned(g_frame));
+			if (FILE *f = _wfopen(name, L"wb"))
+			{
+				BITMAPFILEHEADER fh{}; BITMAPINFOHEADER ih{};
+				ih.biSize = sizeof ih; ih.biWidth = LONG(w); ih.biHeight = LONG(h); /* GL rows run bottom-up, as BMP does */ ih.biPlanes = 1; ih.biBitCount = 32; ih.biCompression = BI_RGB;
+				fh.bfType = 0x4d42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = DWORD(fh.bfOffBits + pixels.size());
+				fwrite(&fh, sizeof fh, 1, f); fwrite(&ih, sizeof ih, 1, f); fwrite(pixels.data(), 1, pixels.size(), f); fclose(f);
+			}
+		}
+	}
+	// Keys are tracked even when disabled so enabling does not fire a held key.
+	const bool down = (GetAsyncKeyState(VK_F11) & 0x8000) != 0;
+	if ((g_hotkeys && down && !g_key_down) || g_capture_request) { if (g_seq_on_f11 && !g_capture_request) seq_start(); else begin_capture(); g_capture_request = false; }
+	g_key_down = down;
+#endif
+	const bool f8 = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
+	if (g_hotkeys && f8 && !g_f8_down) { g_dlaa = !g_dlaa; save(); }
+	g_f8_down = f8;
+#ifndef WNO_RELEASE
+	if (g_interop_request) { g_interop_request = false; interop::self_test(log); }
+	log_hdr(static_cast<HWND>(runtime->get_hwnd()));
+#endif
+}
+
+void overlay(effect_runtime *)
+{
+	bool changed = ImGui::Checkbox("DLAA (F8)", &g_dlaa);
+	if (g_dlaa)
+	{
+		if (g_rs_enable.valid() && g_rs_x.valid() && g_rs_y.valid())
+		{
+			std::string modes;
+			for (const auto &mode : kQualityModes) modes += std::string(mode.name) + '\0';
+			changed |= ImGui::Combo("Mode", &g_quality, modes.c_str());
+		}
+		else ImGui::TextUnformatted("Super Resolution: engine scale variables not found.");
+		int model = 0;
+		for (int i = 0; i < kModelCount; ++i) if (kModels[i] == g_model) model = i;
+		if (ImGui::Combo("DLSS model", &model, kModelNames)) { g_model = kModels[model]; changed = true; }
+		changed |= ImGui::SliderFloat("Sharpening", &g_sharpness, 0.0f, 1.0f, "%.2f");
+	}
+	changed |= ImGui::Checkbox("Disable depth of field", &g_no_dof);
+	if (g_dlaa) ImGui::Text("DLSS: %s, evaluations %llu", g_engine.ready ? "ready" : g_engine.failed ? "FAILED (see wnodlaa.log)" : "starting", (unsigned long long)g_engine.evaluations);
+	ImGui::Separator();
+	changed |= ImGui::SliderFloat("Jitter strength (1.0 = DLSS standard)", &g_jitter_strength, 0.0f, 2.0f, "%.1f");
+#ifdef WNO_RELEASE
+	if (g_dlaa && !g_vp_valid) ImGui::TextUnformatted("Camera not found: turn on Screen Space Reflections (Advanced video options).");
+#else
+	{
+		// Test: the sign of the jitter reported to DLSS. A wrong sign shows as shimmer over the whole image.
+		bool invert_x = g_engine.report_sign[0] < 0, invert_y = g_engine.report_sign[1] < 0;
+		if (ImGui::Checkbox("Test: invert reported jitter X", &invert_x)) g_engine.report_sign[0] = invert_x ? -1.0f : 1.0f;
+		if (ImGui::Checkbox("Test: invert reported jitter Y", &invert_y)) g_engine.report_sign[1] = invert_y ? -1.0f : 1.0f;
+	}
+	changed |= ImGui::SliderInt("No motion closer than (units, 0 = off)", &g_hands_distance, 0, 120);
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("First-person hands and weapon move with the camera. Pixels closer than this get no camera motion.");
+	ImGui::Text("Camera matrix: %s, updates %u. Jitter %.2f, %.2f", g_vp_valid ? "found" : "not found (needs SSR)", g_vp_updates, g_jx, g_jy);
+	ImGui::Separator();
+	ImGui::Text("Debug: hide draws of one vertex shader (finds the weapon)");
+	ImGui::InputText("vertex shader hash", g_hide_text, sizeof g_hide_text);
+	if (!g_step_follow) g_hide_vs = (uint32_t)strtoul(g_hide_text, nullptr, 16);
+	ImGui::Checkbox("Hide these draws", &g_hide);
+	ImGui::Checkbox("Step through shaders", &g_step_follow);
+	if (g_step_follow && g_hide)
+	{
+		const std::lock_guard lock(g_seen_mutex);
+		ImGui::Text("Hiding %08x (%d of %zu)", g_hide_vs, g_step + 1, g_seen_list.size());
+		if (ImGui::Button("Previous") && !g_seen_list.empty()) g_step = (g_step + (int)g_seen_list.size() - 1) % (int)g_seen_list.size();
+		ImGui::SameLine();
+		if (ImGui::Button("Next") && !g_seen_list.empty()) g_step = (g_step + 1) % (int)g_seen_list.size();
+		ImGui::SameLine();
+		ImGui::Checkbox("Auto (2 s)", &g_auto_step);
+	}
+	ImGui::Separator();
+	if (ImGui::Button("Capture frame (F11)")) g_capture_request = true;
+	ImGui::SameLine();
+	if (ImGui::Button("Record 32-frame sequence")) seq_start();
+	if (ImGui::Checkbox("F11 records a 32-frame sequence instead", &g_seq_on_f11)) save();
+	ImGui::SameLine();
+	if (ImGui::Button("GL/D3D11 interop test")) g_interop_request = true;
+#endif
+	ImGui::Separator();
+	changed |= ImGui::Checkbox("Enable hotkeys", &g_hotkeys);
+	ImGui::TextUnformatted("Version " WNO_VERSION);
+	if (changed) save();
+}
+
+bool start(const wno::Host *host)
+{
+	reshade::internal::get_reshade_module_handle(host->reshade);
+	reshade::internal::get_current_module_handle(host->owner);
+	imgui_function_table_instance() = host->imgui;
+	static wno::Host copy;
+	copy = *host; g_host = &copy;
+	g_ini = std::wstring(host->dir) + L"\\wnodlaa.ini";
+	if (!g_logfile) g_logfile = _wfopen((std::wstring(host->dir) + L"\\wnodlaa.log").c_str(), L"a");
+	g_hotkeys = read_int(L"Hotkeys", 1) != 0;
+#ifndef WNO_RELEASE
+	g_seq_on_f11 = read_int(L"F11Sequence", 0) != 0;
+	g_hands_distance = (std::max)(0, (std::min)(120, read_int(L"HandsDistance", 0)));
+#endif
+	g_dlaa = read_int(L"Dlaa", 1) != 0; // on for new installs; a saved choice wins
+	g_no_dof = read_int(L"NoDof", 0) != 0;
+	g_sharpness = read_int(L"SharpHundredths", 30) / 100.0f;
+	g_quality = std::clamp(read_int(L"Quality", 0), 0, kQualityCount - 1);
+	g_model = unsigned(read_int(L"Model", 0));
+	g_jitter_strength = read_int(L"JitterTenths", 10) / 10.0f;
+	log("core started");
+	log("Wolfenstein TNO DLSS " WNO_VERSION " started");
+#ifndef WNO_RELEASE
+	for (const char *name : { "r_multiSamples", "r_swapInterval", "r_skipGlare" }) cvar::discover(name, log);
+#endif
+	return true;
+}
+void stop() { const bool was = g_dlaa; g_dlaa = false; apply_scale(); g_dlaa = was; g_engine.stop(); log("core stopped"); }
+
+const wno::Core g_api = {
+	wno::kVersion, sizeof(wno::Core), start, stop,
+	bind_pipeline, bind_viewports, bind_targets, draw, draw_indexed, dispatch, push_constants, present, overlay,
+};
+}
+
+extern "C" __declspec(dllexport) const wno::Core *wno_get_core_api(uint32_t version, uint32_t size)
+{
+	return version == wno::kVersion && size == sizeof(wno::Core) ? &g_api : nullptr;
+}

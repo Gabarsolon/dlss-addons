@@ -12,6 +12,7 @@ ReShade add-ons (D3D11, x64, C++20) that give DLSS/DLAA to games without it.
 | Resident Evil 2 (2019, DX11 non-RT) | `re2/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, built into one DLL for release; port of `re3/`, read its `AGENTS.md` |
 | The Evil Within (2014) | `evilwithin/` | `src/loader.cpp` + `src/core.cpp`, single-file release; read its `AGENTS.md` and `docs/evilwithin.md` |
 | The Evil Within 2 (2017) | `evilwithin2/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, single-file release; read its `AGENTS.md` and `docs/evilwithin2.md` |
+| Wolfenstein: The New Order (2014, OpenGL) | `wolfneworder/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, single-file release; ReShade **OpenGL** add-on, DLSS through a private D3D11 device; read its `AGENTS.md` and `docs/wolfenstein-tno.md` |
 
 Watch Dogs also has a development-only loader (`build_dev.bat`): rendering stays
 in `src/wddlss.cpp`, compiled as `wddlss_core.dll` with `WDDLSS_DEV`.

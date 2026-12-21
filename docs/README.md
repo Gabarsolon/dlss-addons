@@ -17,6 +17,7 @@ nothing.
 | [re2.md](re2.md) | Resident Evil 2 (DX11 non-RT): port of the RE3 add-on, RenoDX fullscreen gray screen |
 | [evilwithin.md](evilwithin.md) | The Evil Within: camera motion, DLAA/SR, virtual-texture mip bias and ReShade callback memory growth |
 | [evilwithin2.md](evilwithin2.md) | The Evil Within 2: TAA replacement, render scale, volumetric light, SSAO edges, performance |
+| [wolfenstein-tno.md](wolfenstein-tno.md) | Wolfenstein: The New Order: OpenGL add-on, GL/D3D11 interop, camera motion precision, SR grade replay, shadows |
 
 How sure to be: a line is **confirmed** when a person saw it in the running game
 or a measurement shows it. **Suspected** means reasoned or seen once. Where the

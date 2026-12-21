@@ -1,0 +1,63 @@
+Wolfenstein: The New Order (2014) - DLAA and DLSS Super Resolution 0.1.0 (pre-release)
+Windows x64, OpenGL, Steam version. Not for The Old Blood or the later games.
+
+Requirements
+- NVIDIA RTX graphics card and a compatible NVIDIA driver.
+- ReShade WITH FULL ADD-ON SUPPORT (development testing used 6.8.0).
+  https://reshade.me
+- nvngx_dlss.dll from NVIDIA's DLSS repository (not included):
+  https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+- Microsoft Visual C++ Redistributable, x64.
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+
+Install
+1. Close the game.
+2. Install ReShade with full add-on support for WolfNewOrder_x64.exe, choosing
+   OpenGL. No ReShade shader preset is required.
+3. Extract this ZIP into the folder containing WolfNewOrder_x64.exe.
+4. Put nvngx_dlss.dll in that same folder.
+5. In the game's Advanced video options keep Screen Space Reflections ON (any
+   level). The add-on reads the camera from that pass; without it DLSS gets no
+   camera motion.
+6. Disable other DLSS/FSR add-ons or upscaling injectors.
+7. Open ReShade with Home and select Wolfenstein TNO DLSS.
+
+Use
+DLAA (F8) turns the add-on on and off. Mode: DLAA (100%), Quality (67%),
+Balanced (58%), Performance (50%) or Ultra performance (33%); the lower modes
+render fewer pixels and DLSS rebuilds the full resolution.
+DLSS model: Default (DLSS decides) unless you pick one. Sharpening: 0 to 1.
+Disable depth of field sets the game's r_postProcessDofMode to -1 while ticked
+and puts the old value back when unticked.
+Jitter strength 1.0 is what DLSS expects; leave it there.
+Enable hotkeys at the bottom of the panel disables all add-on shortcuts.
+Overlay controls remain usable with hotkeys disabled.
+
+Fresh-install defaults: DLAA on in DLAA (100%) mode, model Default,
+Sharpening 0.30, Disable depth of field off, jitter strength 1.0, hotkeys on.
+Saved settings in wnodlaa.ini take precedence.
+
+Known limits and testing
+Camera motion only: characters and anything that moves on its own can leave
+slight trails. DLSS reads the 8-bit image. The game's frame rate cap (60) is
+the game's own; this add-on does not change it.
+Played by the developer's tester in development builds at 2560x1440: DLAA and
+the Super Resolution modes, hands and face shadows, the camera shimmer fix.
+The exact 0.1.0 single-file package is unplayed: this is a pre-release.
+Not tested: cutscenes, menus with Super Resolution, long sessions, other
+resolutions and GPUs, HDR, Screen Space Reflections off.
+
+Troubleshooting
+If the panel says "Camera not found", turn on Screen Space Reflections and load
+a gameplay scene. If the panel is missing, check ReShade has full add-on support,
+was installed for OpenGL, and wnodlss.addon64 is next to WolfNewOrder_x64.exe.
+For reports include wnodlaa.log, ReShade.log, GPU, driver, resolution and mode.
+
+Uninstall
+Close the game and remove wnodlss.addon64. Optionally remove wnodlaa.ini and
+wnodlaa.log. Remove nvngx_dlss.dll only if no other mod needs it. ReShade is
+separate; remove it through its installer if desired.
+
+Play offline. Not affiliated with MachineGames, Bethesda or NVIDIA.
+This software contains source code provided by NVIDIA Corporation.
+Source (MIT): https://github.com/Gabarsolon/dlss-addons

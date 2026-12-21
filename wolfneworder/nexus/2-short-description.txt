@@ -1,0 +1,1 @@
+Adds DLAA and DLSS Super Resolution to Wolfenstein: The New Order (OpenGL) through a ReShade add-on. Render scale presets, DLSS model selector, sharpening and a depth-of-field switch. Requires an NVIDIA RTX GPU.
