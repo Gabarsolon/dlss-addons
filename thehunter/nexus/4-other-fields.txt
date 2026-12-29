@@ -1,8 +1,8 @@
 Game: theHunter: Call of the Wild
-Version: 1.0.0
+Version: 1.0.1
 Category suggestion: Visuals / Graphics
-Main file: theHunterDLSS-1.0.0.zip
-File name: theHunter DLSS and DLAA 1.0.0
+Main file: theHunterDLSS-1.0.1.zip
+File name: theHunter DLSS and DLAA 1.0.1
 File description:
 Single-file DLAA and DLSS SR ReShade add-on. Includes render-scale overrides through Ultra Performance, sharpening, model selection and optional F8 hotkey. Extract beside theHunterCotW_F.exe, obtain nvngx_dlss.dll separately, and select FXAA+TAA. Read the tested-build limitations in the description.
 

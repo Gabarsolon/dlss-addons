@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.1 — 2026-12-02
+
+- Stronger DLSS/DLAA output sharpening: twice the filter gain with bounded edge
+  overshoot, preserving HDR range and the zero-strength bypass.
+
+- HDR-aware Super Resolution with the separate RenoDX theHunter HDR profile.
+- Preserve extended-range post colour through linear HDR DLSS evaluation and
+  encoded float composition, including the final RCAS replacement.
+- Separate native/SR path selection from the NGX HDR feature flag.
+- HDR remains optional; standalone SDR rendering keeps its existing path.
+- Optimized single-file release; hot-swap cores and capture tools are excluded.
+
+Known issue: some lamp shadows can still flicker at low render scales; also
+observed with engine TAA/FSR. See [issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9).
+
 ## 1.0.0 — 2026-12-02
 
 - Native DLAA using the game's own TAA jitter, velocity and depth.
@@ -16,3 +31,7 @@
 Verified locally on the Epic build at 2560×1440. Broader animation coverage,
 scope/binocular transitions, other builds and controlled FPS results remain
 untested.
+
+Known moon limitation: DLSS SR can show pixelated moon edges at reduced render
+scales. The user reports a smoother moon with native DLAA (100%). This remains
+unresolved.

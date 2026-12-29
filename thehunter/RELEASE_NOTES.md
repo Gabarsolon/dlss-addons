@@ -1,30 +1,28 @@
-Adds native DLAA and DLSS Super Resolution to theHunter: Call of the Wild.
-The add-on uses the game's own TAA jitter, velocity and depth, with the HUD
-composed after reconstruction.
+Adds HDR-aware DLSS Super Resolution for the separate RenoDX theHunter HDR profile. Extended-range float colour is decoded before HDR NGX evaluation and encoded again for game composition. Native/SR selection is independent of the HDR feature flag.
 
-- DLAA plus Quality, Balanced, Performance and Ultra Performance scale overrides.
-- Ultra Performance verified at 853×480 → 2560×1440.
-- A 0–100 sharpening slider for DLSS output or game TAA/FSR when DLSS is off,
-  optional DLSS model hints and persistent settings.
-- F8 main toggle, with an Enable hotkeys checkbox at the bottom.
-- One release `.addon64`; no development loader, core DLL or capture tool needed.
+The same 1.0.1 update also strengthens output sharpening: double the filter gain
+and bounded edge overshoot make the slider more effective. Zero still bypasses
+the pass, HDR values remain unclipped, and the five-sample filter is retained.
+The stronger filter was checked in-game. High settings can emphasize noise or
+edge halos.
 
-Install ReShade **with full add-on support** for `theHunterCotW_F.exe`, extract
-the ZIP beside it, and obtain `nvngx_dlss.dll` separately from
-[NVIDIA](https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel).
-Select **FXAA+TAA** in-game. Open ReShade → Add-ons → theHunter DLSS.
+Without the HDR profile, the existing SDR path remains available. No new setting or additional runtime dependency is introduced. Existing scale overrides, sharpening, model selection and optional F8 shortcut are retained.
 
-Engine default follows the game's FSR setting; FSR Off selects native DLAA.
-The render-scale override recognizes the tested Epic executable. Unknown
-versions can use the engine's existing FSR modes instead.
+- Install the single `hunterdlss.addon64` beside `theHunterCotW_F.exe`.
+- Keep FXAA+TAA enabled. Obtain `nvngx_dlss.dll` separately from NVIDIA.
+- HDR output requires the separate RenoDX theHunter HDR add-on and Windows HDR.
+- Development core DLLs and F11 capture tools are excluded.
 
-Native DLAA, Performance SR and the Ultra Performance override have been checked
-locally at 1440p, including the single-file build, model K/default switching,
-disabled hotkeys and sharpening with DLSS on/off. Scope/binocular transitions,
-comprehensive animal/foliage motion
-coverage, other game builds and controlled FPS gains need further testing. Model
-hint support depends on the selected DLSS runtime. This is a regular release.
+HDR feature creation/evaluation and the corrected HDR SR image were checked locally at 1440p on the Epic build. The user confirmed the road artifacts and lighting flicker disappeared after the RenoDX resource-phase correction. Other builds, all scope/menu/video transitions and controlled GPU timings still need broader testing.
 
-Requires an NVIDIA RTX GPU, compatible driver and Microsoft Visual C++ x64
-runtime. No ReShade, DLSS runtime, SDK or game shader bytecode is bundled.
-Source is MIT; this software contains source code provided by NVIDIA Corporation.
+### Known issue
+
+Some lamp shadows can flicker at reduced render scales, especially Ultra
+Performance. The same patch also flickered with the game's original TAA/FSR
+at the same resolution and with RenoDX scene upgrades bypassed. The exact
+cause remains under investigation: [issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9).
+The rejected extra-TAA and shadow-pattern experiments are excluded.
+
+Known moon limitation: DLSS SR can show pixelated moon edges at reduced render
+scales. The user reports a smoother moon with native DLAA (100%). This remains
+unresolved.

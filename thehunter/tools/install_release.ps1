@@ -4,8 +4,8 @@ if (Get-Process -Name 'theHunterCotW_F' -ErrorAction SilentlyContinue) { throw '
 $gamePath = (Resolve-Path -LiteralPath $GameDir).Path
 if (-not (Test-Path -LiteralPath (Join-Path $gamePath 'theHunterCotW_F.exe'))) { throw 'Unexpected target directory.' }
 $projectPath = Split-Path -Parent $PSScriptRoot
-$binary = Join-Path $projectPath 'build/release/1.0.0/hunterdlss.addon64'
-if ([Diagnostics.FileVersionInfo]::GetVersionInfo($binary).FileVersion -ne '1.0.0.0') { throw 'Unexpected release version.' }
+$binary = Join-Path $projectPath 'build/release/1.0.1/hunterdlss.addon64'
+if ([Diagnostics.FileVersionInfo]::GetVersionInfo($binary).FileVersion -ne '1.0.1.0') { throw 'Unexpected release version.' }
 $backup = Join-Path $projectPath ('build/release-install-backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 New-Item -ItemType Directory -Path $backup | Out-Null
 foreach ($name in @('hunterdlss.addon64','hunterdlss_core.dll','hunterdlss.ini')) {
