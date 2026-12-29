@@ -237,8 +237,10 @@ bool read_temporal_constants(ID3D11DeviceContext *ctx,float *constants) {
     {
         const std::lock_guard lock(g_host->metadata->mutex);
         const auto it = g_host->metadata->buffers.find(reinterpret_cast<uint64_t>(buffer));
-        if (it != g_host->metadata->buffers.end() && it->second.bytes.size() >= 48) {
-            memcpy(constants,it->second.bytes.data(),48); found = true;
+        if (it != g_host->metadata->buffers.end()) {
+            // The first resolve with a new buffer only requests it; the game's TAA runs once.
+            it->second.wanted = true;
+            if (it->second.valid) { memcpy(constants,it->second.bytes,sizeof(it->second.bytes)); found = true; }
         }
     }
     release(buffer);

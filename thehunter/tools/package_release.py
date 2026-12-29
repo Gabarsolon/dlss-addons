@@ -16,8 +16,8 @@ for marker in ['hunter_get_core_api','hunterdlss_core.dll','manual-F11','Capture
 exports = {x.name.decode() for x in pe.DIRECTORY_ENTRY_EXPORT.symbols if x.name}
 assert exports == {'NAME','DESCRIPTION'}, exports
 version = pe.VS_FIXEDFILEINFO[0]
-release_version = '1.0.1'
-assert (version.FileVersionMS,version.FileVersionLS) == (0x10000,0x10000)
+release_version = '1.0.2'
+assert (version.FileVersionMS,version.FileVersionLS) == (0x10000,0x20000)
 out = project / 'build/release' / release_version
 out.mkdir(exist_ok=True)
 files = {'hunterdlss.addon64':binary}

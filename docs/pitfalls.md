@@ -76,6 +76,7 @@ spending an evening on a symptom that has been seen.
 
 | Symptom | Cause | Game |
 |---|---|---|
+| Large frame rate loss on AMD only, the same with DLSS toggled off | The add-on read every mapped constant buffer back on Unmap. AMD's immediate context maps dynamic buffers write-combined, where a read costs about 14 µs per KB (Radeon 610M; about 0.02 µs on an RTX 5060). Read back only the bytes needed, from the one buffer the pass uses. The RE2 and RE3 loaders still copy every buffer | theHunter |
 | Low GPU use, poor frame rate | A blocking `Map` every frame, and a system call per draw | AC Syndicate |
 | 6 ms of render-thread time a frame | Texture mip bias applied at every draw: all recording threads queue on one lock. Do it when the game binds samplers, with a per-thread cache | AC Syndicate |
 | Less gain than the render scale suggests | DLSS (default model about 3.5 ms at 1440p on the test card) plus the add-on's own passes | AC Syndicate |

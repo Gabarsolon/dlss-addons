@@ -1,4 +1,4 @@
-theHunter DLSS and DLAA 1.0.1
+theHunter DLSS and DLAA 1.0.2
 
 Requirements
 - NVIDIA RTX graphics card and a compatible NVIDIA driver.
@@ -55,6 +55,6 @@ Close the game and remove hunterdlss.addon64. No game archive or save changes ar
 made. Remove ReShade or the DLSS runtime only if you no longer need them.
 
 Source: https://github.com/Gabarsolon/dlss-addons
-Release: https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1
+Release: https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.2
 This software contains source code provided by NVIDIA Corporation.
 Not affiliated with Expansive Worlds, Avalanche Studios Group or NVIDIA.

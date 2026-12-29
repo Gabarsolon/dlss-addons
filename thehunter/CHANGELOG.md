@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.2 — 2026-12-29
+
+- Fixed a large frame rate loss on AMD graphics cards, present even with DLSS
+  switched off. The add-on read back every constant buffer the game uploaded;
+  it now reads only the 48 bytes it needs.
+- Pre-release: measured in a synthetic test on a Radeon 610M (18.4 ms down to
+  0.4 ms per frame for 1000 uploads of 1 KB). Not yet played in the game, nor
+  tested on a desktop Radeon or with OptiScaler. DLSS itself still needs an
+  NVIDIA RTX card.
+
 ## 1.0.1 — 2026-12-02
 
 - Stronger DLSS/DLAA output sharpening: twice the filter gain with bounded edge

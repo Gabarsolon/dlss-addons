@@ -1,3 +1,7 @@
+1.0.2 - Frame rate fix for AMD cards
+- Fixed a large frame rate loss on AMD graphics cards, present even with DLSS switched off.
+- Measured in a synthetic test on a Radeon iGPU; not yet played in the game or tested on a desktop Radeon.
+
 1.0.1 - RenoDX HDR compatibility and stronger sharpening
 - Stronger DLSS/DLAA output sharpening with bounded edge overshoot and HDR-range preservation.
 - HDR-aware DLSS Super Resolution with the separate RenoDX theHunter HDR add-on.

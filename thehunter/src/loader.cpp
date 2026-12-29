@@ -111,10 +111,11 @@ void destroy_command_list(command_list *cmd) {
 void init_resource(device *owner, const resource_desc &desc, const subresource_data *initial,
     resource_usage, resource resource) {
     if (g_inside || !d3d(owner) || desc.type != resource_type::buffer ||
-        (desc.usage & resource_usage::constant_buffer) == resource_usage{} || desc.buffer.size > 65536) return;
-    hunter::Buffer buffer; buffer.bytes.resize(static_cast<size_t>(desc.buffer.size));
-    if (initial && initial->data) memcpy(buffer.bytes.data(), initial->data, buffer.bytes.size());
-    const std::lock_guard lock(g_metadata.mutex); g_metadata.buffers[resource.handle] = std::move(buffer);
+        (desc.usage & resource_usage::constant_buffer) == resource_usage{} ||
+        desc.buffer.size < hunter::kSnapshotBytes || desc.buffer.size > 65536) return;
+    hunter::Buffer buffer;
+    if (initial && initial->data) { memcpy(buffer.bytes, initial->data, sizeof(buffer.bytes)); buffer.valid = true; }
+    const std::lock_guard lock(g_metadata.mutex); g_metadata.buffers[resource.handle] = buffer;
 }
 void destroy_resource(device *owner, resource resource) {
     if (!d3d(owner)) return;
@@ -124,9 +125,9 @@ void map_buffer(device *owner, resource resource, uint64_t offset, uint64_t size
     if (g_inside || !d3d(owner) || !data || !*data || access == map_access::read_only) return;
     const std::lock_guard lock(g_metadata.mutex);
     const auto it = g_metadata.buffers.find(resource.handle);
-    if (it == g_metadata.buffers.end() || offset >= it->second.bytes.size()) return;
-    auto &buffer = it->second; buffer.mapped = static_cast<const uint8_t *>(*data); buffer.offset = offset;
-    buffer.size = (std::min)(size, uint64_t(buffer.bytes.size()) - offset);
+    if (it == g_metadata.buffers.end() || offset != 0 || size < hunter::kSnapshotBytes) return;
+    auto &buffer = it->second; buffer.valid = false;
+    buffer.mapped = buffer.wanted ? static_cast<const uint8_t *>(*data) : nullptr;
 }
 void unmap_buffer(device *owner, resource resource) {
     if (g_inside || !d3d(owner)) return;
@@ -134,15 +135,17 @@ void unmap_buffer(device *owner, resource resource) {
     const auto it = g_metadata.buffers.find(resource.handle);
     if (it == g_metadata.buffers.end() || !it->second.mapped) return;
     auto &buffer = it->second;
-    memcpy(buffer.bytes.data() + buffer.offset, buffer.mapped, static_cast<size_t>(buffer.size));
-    buffer.mapped = nullptr;
+    memcpy(buffer.bytes, buffer.mapped, sizeof(buffer.bytes));
+    buffer.mapped = nullptr; buffer.valid = true;
 }
 bool update_buffer(device *owner, const void *data, resource resource, uint64_t offset, uint64_t size) {
     if (g_inside || !d3d(owner) || !data) return false;
     const std::lock_guard lock(g_metadata.mutex);
     const auto it = g_metadata.buffers.find(resource.handle);
-    if (it != g_metadata.buffers.end() && offset < it->second.bytes.size())
-        memcpy(it->second.bytes.data() + offset, data, static_cast<size_t>((std::min)(size, uint64_t(it->second.bytes.size()) - offset)));
+    if (it != g_metadata.buffers.end() && offset < hunter::kSnapshotBytes) {
+        memcpy(it->second.bytes + offset, data, static_cast<size_t>((std::min)(size, hunter::kSnapshotBytes - offset)));
+        if (offset == 0 && size >= hunter::kSnapshotBytes) it->second.valid = true;
+    }
     return false;
 }
 bool update_buffer_command(command_list *cmd, const void *data, resource resource, uint64_t offset, uint64_t size) {

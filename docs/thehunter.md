@@ -19,9 +19,12 @@ regions; full creature, weapon and vegetation coverage remains unverified.
 
 The first two floats of pixel cb1 are twice a centered Halton sample in clip
 axes. Three captured consecutive samples matched the jitter in the vertex
-projection. DLSS receives `(0.5*x, -0.5*y)` in render pixels. The loader copies
-constant buffers before Unmap, and the core validates the stored render-size
-fields before using them. No additional viewport jitter is injected.
+projection. DLSS receives `(0.5*x, -0.5*y)` in render pixels. The core marks the
+buffer bound at the resolve, and from then on the loader copies its first 48
+bytes before Unmap; the game's TAA runs for the one frame before the first copy.
+Up to 1.0.1 every constant buffer was copied whole, which is very slow on AMD
+(`pitfalls.md`, "Frame rate"). The core validates the stored render-size fields
+before using them. No additional viewport jitter is injected.
 
 ## Native and SR paths
 

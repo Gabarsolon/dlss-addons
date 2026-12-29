@@ -1,28 +1,20 @@
-Adds HDR-aware DLSS Super Resolution for the separate RenoDX theHunter HDR profile. Extended-range float colour is decoded before HDR NGX evaluation and encoded again for game composition. Native/SR selection is independent of the HDR feature flag.
+Fixes a large frame rate loss on AMD graphics cards, reported by an RX 9070 user running the add-on through OptiScaler. The loss was there even with DLSS switched off.
 
-The same 1.0.1 update also strengthens output sharpening: double the filter gain
-and bounded edge overshoot make the slider more effective. Zero still bypasses
-the pass, HDR values remain unclipped, and the five-sample filter is retained.
-The stronger filter was checked in-game. High settings can emphasize noise or
-edge halos.
+The add-on read back every constant buffer the game uploaded to the GPU. AMD's driver keeps those buffers in memory that is very slow to read. The add-on now reads only the 48 bytes it needs, from the one buffer the TAA pass uses. Nothing else changed from 1.0.1.
 
-Without the HDR profile, the existing SDR path remains available. No new setting or additional runtime dependency is introduced. Existing scale overrides, sharpening, model selection and optional F8 shortcut are retained.
+**Pre-release, not yet played in the game.** What was measured is a synthetic test under ReShade 6.8.0, with 1000 uploads of 1 KB per frame:
 
-- Install the single `hunterdlss.addon64` beside `theHunterCotW_F.exe`.
+| GPU | No add-on | 1.0.1 | 1.0.2 |
+|---|---|---|---|
+| Radeon 610M | 0.23 ms | 18.36 ms | 0.43 ms |
+| RTX 5060 Laptop | 0.07 ms | 0.12 ms | 0.15 ms |
+
+A build with the same code also ran native DLAA in a small test program on the RTX 5060, with the correct jitter for each frame. Super Resolution was not tested.
+
+Desktop Radeon cards and OptiScaler are untested, and how much FPS returns in the game is unknown. If anything looks wrong, go back to [1.0.1](https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1) and please report it with `hunterdlss.log`.
+
+- To update, replace `hunterdlss.addon64` beside `theHunterCotW_F.exe`. Settings are kept.
 - Keep FXAA+TAA enabled. Obtain `nvngx_dlss.dll` separately from NVIDIA.
-- HDR output requires the separate RenoDX theHunter HDR add-on and Windows HDR.
-- Development core DLLs and F11 capture tools are excluded.
+- An NVIDIA RTX card is still the only supported hardware for DLSS.
 
-HDR feature creation/evaluation and the corrected HDR SR image were checked locally at 1440p on the Epic build. The user confirmed the road artifacts and lighting flicker disappeared after the RenoDX resource-phase correction. Other builds, all scope/menu/video transitions and controlled GPU timings still need broader testing.
-
-### Known issue
-
-Some lamp shadows can flicker at reduced render scales, especially Ultra
-Performance. The same patch also flickered with the game's original TAA/FSR
-at the same resolution and with RenoDX scene upgrades bypassed. The exact
-cause remains under investigation: [issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9).
-The rejected extra-TAA and shadow-pattern experiments are excluded.
-
-Known moon limitation: DLSS SR can show pixelated moon edges at reduced render
-scales. The user reports a smoother moon with native DLAA (100%). This remains
-unresolved.
+Known issues are the same as in 1.0.1: some lamp shadows can flicker at reduced render scales ([issue #9](https://github.com/Gabarsolon/dlss-addons/issues/9)), and the moon can show pixelated edges in Super Resolution.

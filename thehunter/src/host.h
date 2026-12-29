@@ -11,10 +11,15 @@
 namespace hunter {
 struct Shader { uint32_t hash = 0, stage = 0; std::vector<uint8_t> bytes; };
 struct Binding { uint64_t vs = 0, ps = 0, cs = 0; };
+// The TAA constants the core reads: the first 48 bytes of pixel cb1.
+constexpr size_t kSnapshotBytes = 48;
 struct Buffer {
-    std::vector<uint8_t> bytes;
+    uint8_t bytes[kSnapshotBytes]{};
     const uint8_t *mapped = nullptr;
-    uint64_t offset = 0, size = 0;
+    // wanted: the core saw this buffer bound at the TAA resolve. Only these are read
+    // back on Unmap: AMD maps dynamic buffers write-combined, where reads are very slow.
+    // valid: bytes hold the buffer's current contents.
+    bool wanted = false, valid = false;
 };
 // CPU data only. No D3D calls or calls into a core while mutex is held.
 struct Metadata {
@@ -36,7 +41,7 @@ struct Host {
 };
 template <reshade::addon_event Event>
 using Callback = typename reshade::addon_event_traits<Event>::decl;
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 struct Core {
     uint32_t version, size;
     bool (*start)(const Host *);

@@ -1,8 +1,8 @@
 # theHunter: Call of the Wild — DLAA / DLSS
 
-[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.1) · [Nexus Mods](https://www.nexusmods.com/thehuntercallofthewild/mods/1253)
+[GitHub download](https://github.com/Gabarsolon/dlss-addons/releases/tag/thehunter-v1.0.2) · [Nexus Mods](https://www.nexusmods.com/thehuntercallofthewild/mods/1253)
 
-DLAA and DLSS Super Resolution for the D3D11 renderer. The v1.0.1 release is a
+DLAA and DLSS Super Resolution for the D3D11 renderer. The v1.0.2 release is a
 single `hunterdlss.addon64`; development builds additionally support hot swapping.
 
 Requires an NVIDIA RTX GPU, x64 ReShade with full add-on support, and a compatible
@@ -14,7 +14,7 @@ are not included in this repository.
 1. Close the game and install ReShade with full add-on support for
    `theHunterCotW_F.exe`, using its Direct3D 10/11/12 option. ReShade 6.8.0 was
    used for local testing.
-2. Extract `theHunterDLSS-1.0.1.zip` beside that executable. Obtain
+2. Extract `theHunterDLSS-1.0.2.zip` beside that executable. Obtain
    `nvngx_dlss.dll` separately from [NVIDIA](https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel)
    and put it in the same folder. Install the Microsoft Visual C++ x64 runtime
    if it is missing.
