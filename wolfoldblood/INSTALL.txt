@@ -1,0 +1,77 @@
+Wolfenstein: The Old Blood (2015) - DLAA and DLSS Super Resolution 0.1.0 (pre-release)
+Windows x64, OpenGL, Steam version. Not for The New Order or the later games.
+
+Requirements
+- NVIDIA RTX graphics card and a compatible NVIDIA driver.
+- ReShade WITH FULL ADD-ON SUPPORT (development testing used 6.8.0).
+  https://reshade.me
+- nvngx_dlss.dll from NVIDIA's DLSS repository (not included):
+  https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+- Microsoft Visual C++ Redistributable, x64.
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+
+Install
+1. Close the game.
+2. Install ReShade with full add-on support for WolfOldBlood_x64.exe, choosing
+   OpenGL. No ReShade shader preset is required.
+3. Remove any other DLSS/FSR add-on for this game, for example tobdlss.addon64.
+   Two of them must not run together.
+4. Extract this ZIP into the folder containing WolfOldBlood_x64.exe.
+5. Put nvngx_dlss.dll in that same folder.
+6. Open ReShade with Home and select Wolfenstein TOB DLSS.
+
+Use
+DLAA (F8) turns the add-on on and off. Mode: DLAA (100%), Quality (67%),
+Balanced (58%), Performance (50%) or Ultra performance (33%); the lower modes
+render fewer pixels and DLSS rebuilds the full resolution.
+DLSS model: Default (DLSS decides) unless you pick one. Sharpening: 0 to 1.
+Disable depth of field sets the game's r_postProcessDofMode to -1 while ticked
+and puts the old value back when unticked.
+Jitter strength 1.0 is what DLSS expects; leave it there.
+Object motion vectors gives characters, hands, the weapon, doors and vehicles
+their real motion. It draws moving objects a second time; turn it off if you need
+the frame rate more.
+RTX Video Super Resolution for videos sharpens the video cutscenes, whether DLAA is
+on or off. VSR quality: Low, Medium, High or Ultra. It needs nvngx_vsr.dll, which is
+in this ZIP; without that file the videos play as usual.
+Enable hotkeys at the bottom of the panel disables all add-on shortcuts.
+Overlay controls remain usable with hotkeys disabled.
+
+Fresh-install defaults: DLAA on in DLAA (100%) mode, model Default, Sharpening 0.50,
+Object motion vectors on, video upscaling on at Medium, Disable depth of field off,
+jitter strength 1.0, hotkeys on. Saved settings in wobdlaa.ini take precedence.
+
+Graphics options
+Screen Space Reflections can be on or off. MSAA cannot run together with DLSS (the
+High and Ultra presets use it): the add-on turns it off while DLSS is on. If the
+panel still warns about MSAA, turn it off in the game and restart.
+
+Known limits and testing
+This exact file has not been played. Development builds of the same code were played
+at 2560x1440 on one PC (RTX 5060 Laptop).
+Frame rate cost has not been measured.
+Super Resolution was checked with one of the three versions of the game's final
+colour pass; a level that uses another may show wrong brightness or blur.
+Smoke, fire, glass and other see-through effects use camera motion only and can
+leave slight trails. In Super Resolution a lens flare can take up to 9 frames longer
+to appear or vanish. The game's frame rate cap (60) is the game's own.
+Not tested: other resolutions, long sessions, HDR, OptiScaler, id5 Tweaker, AMD and
+Intel cards.
+
+Troubleshooting
+If the panel says "Camera not found", load a gameplay scene; if it stays, turn on
+Screen Space Reflections. If the panel is missing, check ReShade has full add-on
+support, was installed for OpenGL, and wobdlss.addon64 is next to
+WolfOldBlood_x64.exe.
+For reports include wobdlaa.log, ReShade.log, GPU, driver, resolution and mode.
+
+Uninstall
+Close the game and remove wobdlss.addon64. Optionally remove wobdlaa.ini and
+wobdlaa.log. Remove nvngx_dlss.dll and nvngx_vsr.dll only if no other mod needs
+them. ReShade is separate; remove it through its installer if desired.
+
+Play offline. Not affiliated with MachineGames, Bethesda or NVIDIA.
+The add-on is MIT licensed; NVIDIA's separate licence applies to nvngx_vsr.dll. Keep
+the included licence and notices.
+This software contains source code provided by NVIDIA Corporation.
+Source (MIT): https://github.com/Gabarsolon/dlss-addons

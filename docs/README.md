@@ -18,6 +18,7 @@ nothing.
 | [evilwithin.md](evilwithin.md) | The Evil Within: camera motion, DLAA/SR, virtual-texture mip bias and ReShade callback memory growth |
 | [evilwithin2.md](evilwithin2.md) | The Evil Within 2: TAA replacement, render scale, volumetric light, SSAO edges, performance |
 | [wolfenstein-tno.md](wolfenstein-tno.md) | Wolfenstein: The New Order: OpenGL add-on, GL/D3D11 interop, camera motion precision, SR grade replay, shadows |
+| [wolfenstein-tob.md](wolfenstein-tob.md) | Wolfenstein: The Old Blood: camera from world geometry, jittered shadow pass, lens flare queries, RTX VSR for videos |
 
 How sure to be: a line is **confirmed** when a person saw it in the running game
 or a measurement shows it. **Suspected** means reasoned or seen once. Where the

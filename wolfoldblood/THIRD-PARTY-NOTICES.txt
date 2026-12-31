@@ -1,0 +1,7 @@
+The Wolfenstein TOB DLSS add-on source is licensed under the included MIT LICENSE.
+This software contains source code provided by NVIDIA Corporation.
+
+nvngx_vsr.dll is an unmodified NVIDIA RTX Video SDK 1.1 runtime, copyright NVIDIA Corporation. It is not MIT licensed. Its use and redistribution are governed by the included NVIDIA_RTX_Video_SDK_License.pdf; those terms apply to the NVIDIA portions. Do not redistribute that SDK component as a standalone product or remove its notices.
+
+The NVIDIA DLSS runtime nvngx_dlss.dll is not included. Obtain it from NVIDIA under its applicable terms. SDK headers and development tools are not bundled.
+Not affiliated with or endorsed by NVIDIA, MachineGames or Bethesda.
