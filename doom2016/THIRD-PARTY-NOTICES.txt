@@ -1,0 +1,4 @@
+The DOOM 2016 DLSS add-on source is licensed under the included MIT LICENSE.
+
+The NVIDIA DLSS runtime nvngx_dlss.dll is not included. Obtain it from NVIDIA under its applicable terms. SDK headers and development tools are not bundled.
+Not affiliated with or endorsed by NVIDIA, id Software or Bethesda.

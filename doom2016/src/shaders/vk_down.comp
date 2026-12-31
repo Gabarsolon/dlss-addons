@@ -1,0 +1,26 @@
+#version 450
+// DLSS's picture, larger than the screen, scaled to it one axis at a time: Lanczos-3, kept inside the four nearest
+// values so that edges get no halo. Bright pixels weigh less, close to what the game's tone curve does to them.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D uColor;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D oColor;
+layout(push_constant) uniform Push { vec2 axis; } pc; // (1, 0) first, then (0, 1)
+float sinc(float x) { x *= 3.14159265; return x < 1e-4 ? 1.0 : sin(x) / x; }
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy), axis = ivec2(pc.axis), from = textureSize(uColor, 0), to = imageSize(oColor);
+	if (any(greaterThanEqual(p, to))) return;
+	float ratio = dot(vec2(from) / vec2(to), pc.axis), x = (float(p.x * axis.x + p.y * axis.y) + 0.5) * ratio - 0.5, total = 0.0;
+	int base = int(floor(x)), reach = int(ceil(3.0 * ratio));
+	vec4 sum = vec4(0.0), lo = vec4(1e9), hi = vec4(0.0);
+	for (int i = 1 - reach; i <= reach; ++i) {
+		float d = abs(float(base + i) - x) / ratio;
+		if (d >= 3.0) continue;
+		vec4 c = texelFetch(uColor, clamp(p * (1 - axis) + axis * (base + i), ivec2(0), from - 1), 0);
+		if (axis.x == 1) { c = vec4(clamp(c.rgb, 0.0, 60000.0), 1.0); c /= 1.0 + 8.0 * max(c.r, max(c.g, c.b)); }
+		float w = sinc(d) * sinc(d / 3.0);
+		sum += c * w; total += w;
+		if (i > -2 && i < 3) { lo = min(lo, c); hi = max(hi, c); }
+	}
+	sum = clamp(sum / total, lo, hi);
+	imageStore(oColor, p, axis.y == 1 ? vec4(sum.rgb / sum.a, 1.0) : sum);
+}

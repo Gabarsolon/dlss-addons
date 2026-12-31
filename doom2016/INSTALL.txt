@@ -1,0 +1,74 @@
+DOOM (2016) - DLAA and DLSS Super Resolution 0.1.0 (pre-release)
+Windows x64, Steam version, OpenGL and Vulkan. Not for DOOM Eternal or later games.
+
+Requirements
+- NVIDIA RTX graphics card and a compatible NVIDIA driver.
+- ReShade WITH FULL ADD-ON SUPPORT (development testing used 6.8.0).
+  https://reshade.me
+- nvngx_dlss.dll from NVIDIA's DLSS repository (not included):
+  https://github.com/NVIDIA/DLSS/tree/main/lib/Windows_x86_64/rel
+- Microsoft Visual C++ Redistributable, x64.
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+
+Install
+1. Close the game.
+2. Install ReShade with full add-on support for the renderer you play with. No ReShade
+   shader preset is required.
+     Vulkan:  choose DOOMx64vk.exe, then Vulkan.
+     OpenGL:  choose DOOMx64.exe, then OpenGL.
+   You can do both; they work side by side in the same folder.
+3. Extract this ZIP into the folder that contains DOOMx64.exe and DOOMx64vk.exe.
+   The same file serves both renderers.
+4. Put nvngx_dlss.dll in that same folder.
+5. Start the game. In the video settings set Anti-Aliasing to TAA (1TX) or
+   TSSAA (8TX). The add-on does nothing with the other settings.
+6. Load a level, open ReShade with Home and select DOOM 2016 DLSS.
+
+Use
+DLSS / DLAA (F8) turns the add-on on and off. Mode: DLAA (100%), Quality (67%),
+Balanced (58%), Performance (50%) or Ultra performance (33%); the lower modes render
+fewer pixels and DLSS rebuilds the full resolution.
+Sharp textures and Finer ambient occlusion apply to the lower modes only.
+DLSS model: Default (DLSS decides) unless you pick one.
+Supersampled edges smooths thin edges more and costs a lot of FPS.
+More jitter positions adds a small extra step to the game's 8 sample positions.
+Sharpness: 0 to 1. Keep the game's own sharpening: off is smoother.
+Enable hotkeys at the bottom of the panel disables all add-on shortcuts.
+Overlay controls remain usable with hotkeys disabled.
+
+Fresh-install defaults: DLSS on in DLAA (100%) mode, model Default, Sharp textures and
+Finer ambient occlusion on, Supersampled edges off, More jitter positions off,
+Sharpness 0, the game's own sharpening off, hotkeys on. Saved settings in doomdlss.ini
+take precedence.
+
+Known limits and testing
+This exact file has not been played. Development builds of the same code were played
+at 2560x1440 on one PC (RTX 5060 Laptop). The release file was run in small test
+programs, one for OpenGL and one for Vulkan.
+On that PC the frame rate was LOWER with DLSS on in every mode: about 180 FPS off,
+107 to 143 in DLAA, 140 to 146 in Ultra performance (Vulkan). This mod is for image
+quality.
+Thin wires and fences can still show steps.
+Do not use tools that force a borderless window; the 3D picture went black with one.
+Use the game's own display modes.
+Not tested: other resolutions, long sessions, HDR, OptiScaler, SnapMap, AMD and Intel
+cards.
+
+Troubleshooting
+The panel is missing: check that ReShade has full add-on support, that it was installed
+for the renderer you are running, that ReShade.ini and doomdlss.addon64 are next to the
+game's exe files.
+The panel says "Not running": set Anti-Aliasing to TAA (1TX) or TSSAA (8TX) and load a
+level.
+DLSS is not available: check that nvngx_dlss.dll is in the game folder.
+For reports include doomdlss.log, doomdlss-layer.log (Vulkan), ReShade.log, GPU,
+driver, renderer, resolution and mode.
+
+Uninstall
+Close the game and remove doomdlss.addon64. Optionally remove doomdlss.ini,
+doomdlss.log and doomdlss-layer.log. Remove nvngx_dlss.dll only if no other mod needs
+it. ReShade is separate; remove it through its installer if desired.
+
+Single-player only, play offline. Not affiliated with id Software, Bethesda or NVIDIA.
+The add-on is MIT licensed. Keep the included licence and notices.
+Source: https://github.com/Gabarsolon/dlss-addons

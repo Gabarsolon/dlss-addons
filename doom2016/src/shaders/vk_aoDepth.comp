@@ -1,0 +1,19 @@
+#version 450
+// Render-size depth for the ambient occlusion rays. Same as kAoDepth in dlss.h.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D uColor;
+layout(set = 0, binding = 1, r32f) uniform writeonly image2D oColor;
+layout(push_constant) uniform Push { vec4 scale; vec2 limit; } pc; // projection z, w; render fraction
+float at(ivec2 p) { return texelFetch(uColor, clamp(p, ivec2(0), ivec2(pc.limit)), 0).x; }
+float slope(float a, float b, float c) { return min(abs(b - a), abs(c - b)); } // the smaller side: not across an edge
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThan(p, ivec2(pc.limit)))) return;
+	float d = at(p);
+	float s = slope(at(p - ivec2(1, 0)), d, at(p + ivec2(1, 0))) + slope(at(p - ivec2(0, 1)), d, at(p + ivec2(0, 1)));
+	float distance = pc.scale.y / (min(d, 0.9999999) + pc.scale.x);
+	float bias = mix(1.25, 0.4, clamp((distance - 3000.0) / 4000.0, 0.0, 1.0));
+	d = min(d + s * bias * pc.scale.z, 1.0);
+	float arms = pc.scale.y / 3.5 - pc.scale.x;
+	imageStore(oColor, p, vec4(1.0 - (d < arms ? d * 10.0 : d)));
+}

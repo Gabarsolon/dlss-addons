@@ -7,6 +7,11 @@ spending an evening on a symptom that has been seen.
 
 | Symptom | Cause | Game |
 |---|---|---|
+| Picture upside down after changing a viewport in Vulkan | ReShade reports Vulkan viewports flipped (y = H, height = -H); undo that before calling the driver | DOOM 2016 |
+| Thin edges look jagged although DLSS's output is smooth | Two sharpening passes after DLSS, the add-on's and the game's | DOOM 2016 |
+| Faint transparent rectangles or an old outline stuck on the screen after a live reload | The new core sets a shared hook, then the old core's stop clears it; a pass whose game draw was skipped then never updated its image. Clear only your own hook, and do not skip a game draw before its replacement has run | DOOM 2016 (Vulkan SR) |
+| Wires thinner than a pixel stay stepped in DLAA, also with all sharpening off | DLSS keeps them in one pixel row, about like a box filter. Let DLSS write 1.5x the screen's size and scale down with Lanczos-3: about half the steps offline, no blur. Blurring edges instead looked too soft to the user | DOOM 2016 (user check open) |
+| The game process ends with `0xc0000409` on exit, everything fine until then | A static `std::thread` that finished but was never joined; its destructor ends the process. Join it when the core stops, and do not let a static own it | DOOM 2016 |
 | DLAA on, picture unchanged | Depth direction unknown: a gate waited for a depth clear that the loader filtered out (under 1280 wide, to skip shadow maps) | AC Syndicate |
 | DLAA on, picture unchanged | The pass runs on deferred contexts; the add-on only looked at the immediate one | AC Syndicate |
 | "Not running" in the overlay | Wrong anti-aliasing mode in the game, or a game update changed a shader (hash) | all |
@@ -22,6 +27,7 @@ spending an evening on a symptom that has been seen.
 | Faint small copy of an object towards one corner, only with SR; reflections in the wrong place | The game's SSR trace samples the full target while the scene only fills the render area. Bind stretched, full-layout copies of its inputs for that draw | Wolfenstein TNO |
 | Heavy blur outside one sharp rectangle, only with SR and depth of field on | A GL blit that stretches the scaled depth obeys the scissor test; the game has its scissor on the render area there, so depth outside it stayed 0 (nearest). Turn the scissor test off around every blit of your own and restore it | Wolfenstein TNO |
 | Lit surfaces and headlights flicker | Shaders rebuild positions from depth that is shifted by the viewport offset | Watch Dogs |
+| Small shading on flat ground fades at low SR scales, shadow maps identical | Ambient occlusion rays test a depth copy reduced below the render size, farthest pixel kept; give them render-size depth | DOOM 2016 |
 | Sun shadows flicker | The same, in the shadow lookup | AC Syndicate |
 | Fence gaps flicker | Depth correction extrapolated across a one-pixel gap to the far plane | Watch Dogs |
 | Distant lights flicker in depth of field | The game's DOF blurs the jittered input | Watch Dogs |

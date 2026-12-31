@@ -14,6 +14,7 @@ ReShade add-ons (D3D11, x64, C++20) that give DLSS/DLAA to games without it.
 | The Evil Within 2 (2017) | `evilwithin2/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, single-file release; read its `AGENTS.md` and `docs/evilwithin2.md` |
 | Wolfenstein: The New Order (2014, OpenGL) | `wolfneworder/` | `src/loader.cpp` + hot-swappable `src/core.cpp`, single-file release; ReShade **OpenGL** add-on, DLSS through a private D3D11 device; read its `AGENTS.md` and `docs/wolfenstein-tno.md` |
 | Wolfenstein: The Old Blood (2015, OpenGL) | `wolfoldblood/` | port of `wolfneworder/`, single-file release; RTX Video Super Resolution in `src/video.h`; read its `AGENTS.md` and `docs/wolfenstein-tob.md` |
+| DOOM (2016, OpenGL and Vulkan) | `doom2016/` | `src/loader.cpp` + hot-swappable `src/core.cpp` (OpenGL) and `src/vk_core.cpp` (Vulkan), single-file release; read its `AGENTS.md` and `docs/doom-2016.md` |
 
 Watch Dogs also has a development-only loader (`build_dev.bat`): rendering stays
 in `src/wddlss.cpp`, compiled as `wddlss_core.dll` with `WDDLSS_DEV`.
@@ -60,6 +61,9 @@ Its core reloads live; loader/host changes require the user to exit first.
 
 - Do not patch game code or defeat protection. The add-ons change draw calls
   through ReShade and write checked data values in their own process.
+- A game with several graphics APIs gets **one add-on file** that covers all of
+  them. It detects the API the game is running (`device->get_api()`) and picks
+  the matching backend itself; the user never chooses a file or a setting for it.
 - Do not force a DLSS preset or model: tune the inputs for the default one.
 - Every add-on with keyboard shortcuts must offer a persistent **Enable hotkeys**
   checkbox near the bottom of its overlay. Turning it off disables all add-on

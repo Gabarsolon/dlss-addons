@@ -1,0 +1,36 @@
+#version 450
+// DLSS inputs from what the game's TSSAA resolve reads. Images are stored top row first.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D uColor;
+layout(set = 0, binding = 1) uniform sampler2D uDepth;
+layout(set = 0, binding = 2) uniform sampler2D uVelocity;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D oColor;
+layout(set = 0, binding = 4, r32f) uniform writeonly image2D oDepth;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D oMotion;
+layout(push_constant) uniform Push {
+	vec4 prev[3];  // previous view projection: w, x, y rows; gives 0..1 positions
+	vec4 low[7];   // projection z, top left, top right, resolution scale, bottom left, bottom right, view origin
+	vec2 jitter;   // pixels, y down
+	vec2 size;     // render size
+	vec2 full;     // output size: the engine multiplies object velocity by the render fraction
+} pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(p, ivec2(pc.size)))) return;
+	vec3 color = texelFetch(uColor, p, 0).rgb;
+	float d = texelFetch(uDepth, p, 0).r;
+	vec2 object = texelFetch(uVelocity, p, 0).xy, motion;
+	if (object.x < 1.0) motion = -object * pc.full;
+	else {
+		vec2 uv = (vec2(p) + 0.5 - pc.jitter) / pc.size;
+		float z = pc.low[0].w / (d + pc.low[0].z);
+		z *= z < 1.0 ? 10.0 : 1.0; // the game's first-person rescale
+		vec3 top = mix(pc.low[1].xyz, pc.low[2].xyz, uv.x), bottom = mix(pc.low[4].xyz, pc.low[5].xyz, uv.x);
+		vec4 world = vec4(pc.low[6].xyz + mix(top, bottom, uv.y) * z, 1.0);
+		float w = dot(world, pc.prev[0]);
+		motion = w > 0.0001 ? (vec2(dot(world, pc.prev[1]), dot(world, pc.prev[2])) / w - uv) * pc.size : vec2(0.0);
+	}
+	imageStore(oColor, p, vec4(any(isnan(color)) || any(isinf(color)) ? vec3(0.0) : color, 1.0));
+	imageStore(oDepth, p, vec4(d));
+	imageStore(oMotion, p, vec4(motion, 0.0, 0.0));
+}

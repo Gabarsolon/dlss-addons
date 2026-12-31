@@ -1,0 +1,13 @@
+#version 450
+// A full-layout copy of an image that a scaled pass filled only in its top left.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D uColor;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D oColor;
+layout(push_constant) uniform Push { vec4 scale; vec2 fraction; } pc;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	vec2 size = vec2(textureSize(uColor, 0));
+	if (any(greaterThanEqual(p, ivec2(size)))) return;
+	vec2 from = min((vec2(p) + 0.5) * pc.fraction, size * pc.fraction - 0.5);
+	imageStore(oColor, p, texelFetch(uColor, ivec2(from), 0) * pc.scale);
+}
